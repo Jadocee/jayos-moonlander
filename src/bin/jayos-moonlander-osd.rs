@@ -91,7 +91,8 @@
 //! STDOUT STAYS EMPTY, as jayos-lock-osd's does: this runs for the session, and
 //! what it produces is the OSD and three files under the runtime directory:
 //! `pid`, `status` for moonlander-osd.sh and doctor, and `layer` for the panel
-//! a held Super shows (docs/plans/30-moonlander-layers-on-super.md). `--probe`
+//! a held Super shows (JayOS's docs/features/CONTROLLER.md, *Its layers while
+//! Super is held*). `--probe`
 //! writes none of them, shows no popup and prints what it sees on stderr.
 //!
 //! THE LAYER FILE
@@ -108,7 +109,8 @@
 //! A SWITCH moonlander.sh MADE IS ITS OWN TO SAY
 //!
 //! moonlander.sh switches to QWERTY for a game, a window or a while, and back
-//! (docs/plans/31-moonlander-layout-learning.md), and says so itself, with
+//! (JayOS's docs/features/CONTROLLER.md, *QWERTY when it matters*), and says
+//! so itself, with
 //! why: "QWERTY layer, for a game" says what "QWERTY layer" alone does not.
 //! It notes `<layer> <epoch>` in its `announced` file as it switches, and a
 //! layer this would announce within `SAID_FOR` of that note is not said a

@@ -16,8 +16,8 @@
 # stderr saying why; `status`, `layer-names` and `access` answer in full
 # either way, since a reason is their answer.
 #
-# MOVED FROM JayOS on 2026-11-12, by the owner's call "Move all zsa moonlander
-# keyboard related stuff out of JayOS and into jayos-moonlander". These verbs
+# MOVED FROM JayOS on 2026-11-12, with everything of the keyboard's but the
+# UI and QML. These verbs
 # were JayOS's config/common/scripts/hypr/moonlander.sh, which keeps what is
 # the shell's own -- the LED colour taken from the wallpaper's palette, the
 # layer switching that follows the focused window, QWERTY for a game or a

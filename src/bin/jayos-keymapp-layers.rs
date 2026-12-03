@@ -24,8 +24,7 @@
 //! the layout it flashed in a local SQLite file, and reading that is the only
 //! way to get the names without asking Oryx over the network -- which would
 //! mean an account and a round trip to answer a question about hardware on this
-//! desk. The idea came from omarchy's keymapp plugin; this is the piece of it
-//! worth taking.
+//! desk.
 //!
 //! WHAT IT PRINTS
 //!
@@ -82,23 +81,23 @@
 //!
 //! Nothing here has opened a real Keymapp database or read a real keyboard's
 //! serial. The schema, `revision(revisionId TEXT NOT NULL UNIQUE, data BLOB)`,
-//! is the one AlexKrupa/qmk-keymap@0edf1c0 builds its fixture with, and that
-//! tool reads `createdAt` and the layers' titles from `layout.revision`;
-//! ajmasia/gnome-shell-extension-zsa-helper@dad3777 and
-//! vibewrks/zsa-overlay@2892e2d choose the row by `WHERE revisionId = ?`, and
-//! the second orders the layers by `position`. The serial and the format of
-//! `createdAt` are Oryx's own: the source it generates for ZSA's default
-//! Moonlander layout, and its public API's answer for that layout, asked on
-//! 2026-10-19. The tests build databases of that shape; point 6 of
-//! docs/plans/30-moonlander-layers-on-super.md is the read at the machine that
-//! would settle it.
+//! is the one third-party readers of Keymapp's database build their fixtures
+//! with, and they read `createdAt` and the layers' titles from
+//! `layout.revision`, choose the row by `WHERE revisionId = ?`, and order the
+//! layers by `position`. The serial and the format of `createdAt` are Oryx's
+//! own: the source it generates for ZSA's default Moonlander layout, and its
+//! public API's answer for that layout, asked on 2026-10-19. The tests build
+//! databases of that shape; a read of a real database at the machine, which
+//! JayOS's docs/features/CONTROLLER.md lists among what waits on it, would
+//! settle it.
 //!
 //! QS_USB_ROOT moves `/` for /sys, as it does for jayos-usb and jayos-moonlander-osd.
 //!
 //! THE LAYOUT, FOR THE HELD SUPER
 //!
 //! `layout` prints the same revision's layers with their keys, for the panel a
-//! held Super shows (docs/plans/30-moonlander-layers-on-super.md):
+//! held Super shows (JayOS's docs/features/CONTROLLER.md, *Its layers while
+//! Super is held*):
 //!
 //! ```text
 //! {"plugged":true,"geometry":"moonlander","layers":[{"title":"Base",
@@ -200,7 +199,7 @@ const FLASHED_QUERY: &str = "SELECT data FROM revision WHERE revisionId = ?1 LIM
 ///
 /// `createdAt` is when Oryx made the revision. `rowid` only says when Keymapp
 /// wrote the row, a weaker guess at the same thing, and the one left for a
-/// document with no `createdAt`, which the GNOME extension's fixture is.
+/// document with no `createdAt`, which one third-party fixture is.
 ///
 /// Compared as text, not through `julianday()`: SQLite's date functions do not
 /// read the ` UTC` Oryx writes, and answer NULL for every row.
@@ -1038,7 +1037,7 @@ mod tests {
 
     /// One revision's document in the shape Keymapp keeps, its layers numbered
     /// in the order given. With no `created` the key is left out rather than
-    /// written null, as the GNOME extension's fixture leaves it out.
+    /// written null, as one third-party fixture leaves it out.
     fn doc(hash: &str, created: Option<&str>, titles: &[&str]) -> String {
         let layers: Vec<Value> = titles
             .iter()

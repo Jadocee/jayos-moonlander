@@ -4,9 +4,9 @@
 //!
 //! These six files are jayos's `rust/crates/jayos-core/src/{cli,emit,paths,
 //! proc,store,sysfs}.rs` at jayos commit fdde9c4, copied whole with their
-//! tests, when the Moonlander's code moved out of that tree on 2026-11-12 by
-//! the owner's call, "Move all zsa moonlander keyboard related stuff out of
-//! JayOS and into jayos-moonlander". A git dependency on jayos's workspace
+//! tests, when the Moonlander's code moved out of that tree on 2026-11-12:
+//! everything of the keyboard's but the UI and QML. A git dependency on
+//! jayos's workspace
 //! would make this repository's build depend on the one it moved out of --
 //! the coupling the move exists to remove -- and jayos-bluetooth,
 //! jayos-sony-xm5 and jayos-audio made the same choice for the same reason.
@@ -25,7 +25,7 @@
 //! `paths.rs` was carried again from jayos commit 7de4e12 on 2026-11-15: its
 //! layout test cleared four of the seven names the module reads, so a desktop
 //! session's QS_HYPR_DIR, which paths.sh exports into every terminal, failed
-//! it on the owner's machine and refused jayos-bluetooth's first release. It
+//! it on a real machine and refused jayos-bluetooth's first release. It
 //! clears all seven now, and a second test holds the list to the code.
 
 pub mod cli;

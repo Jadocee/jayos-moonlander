@@ -7,12 +7,10 @@ and the checkout recipe's `pkgver` say the same, which
 else: its recipe, `pkgbuilds/jayos-moonlander/PKGBUILD` there, pins one by tag
 and by commit, and its suites hold its `moonlander.sh`, its Moonlander setup
 and its doctor to the same release's `contract/`, udev rule and install file,
-which it vendors. The owner's call of 2026-11-12, "Move all zsa moonlander
-keyboard related stuff out of JayOS and into jayos-moonlander; add releases to
-jayos-moonlander", the day the code moved here: a recipe that built whatever
-`main` held at the moment of the build would let two machines a day apart
-hold two packages under one version, and JayOS's copy of the contract name a
-commit `main` had moved past. The scripts here are jayos-bluetooth's, which
+which it vendors. Releases since the day the code moved here, 2026-11-12,
+because a recipe that built whatever `main` held at the moment of the build
+would let two machines a day apart hold two packages under one version, and
+JayOS's copy of the contract name a commit `main` had moved past. The scripts here are jayos-bluetooth's, which
 are jayos-audio's, with the name changed, so one key and one habit sign all
 four.
 
@@ -55,24 +53,29 @@ vendors its `contract/`, `share/udev/70-zsa-uaccess.rules` and
 change to JayOS, made and committed there, and its suites say whether the
 release still fits.
 
-## The owner's steps
+## Before the first release
 
-Once, before the first release:
+Once, in the clone the release is made from:
 
-1. An SSH key that signs, the same one that signs JayOS's, jayos-audio's and
-   jayos-bluetooth's releases if there is one: `git config gpg.format ssh` and
-   `git config user.signingkey <the public key's file>`.
+1. The release key, the SSH key that signs JayOS's, jayos-audio's and
+   jayos-bluetooth's releases, set as git's signing key: `git config
+   gpg.format ssh` and `git config user.signingkey <the public key's file>`.
 2. Its public half in `.github/allowed_signers`, one line in ssh-keygen's
    ALLOWED SIGNERS format with `namespaces="git"`, committed and merged to
    `main`. Every release is refused until then. Done on 2026-11-16, with
    the key JayOS's, jayos-audio's and jayos-bluetooth's files hold.
 3. The same line in JayOS's `.github/allowed_signers`, which its
-   `tools/package-release.sh` verifies a release against.
+   `tools/package-release.sh` verifies a release against. Done there too.
 
-For each release: raise `VERSION` (and `Cargo.toml` and the checkout recipe's
-`pkgver` with it), merge to `main`, then `tools/release.sh`, then
-`tools/release.sh --apply`, then JayOS's
-`tools/package-release.sh jayos-moonlander <version> --apply`.
+## Each release
+
+1. Raise `VERSION`, and `Cargo.toml` and the checkout recipe's `pkgver` with
+   it, and merge that to `main`.
+2. `tools/release.sh`, the dry run, on an up-to-date `main`.
+3. `tools/release.sh --apply`, which signs, verifies and pushes the tag; the
+   release workflow publishes its page.
+4. In JayOS, `tools/package-release.sh jayos-moonlander <version> --apply`,
+   then commit what it changed there.
 
 The first is 1.0.0, the first version this package has. Until it is made and
 pinned, JayOS's recipe pins none, JayOS cannot build this package, and its

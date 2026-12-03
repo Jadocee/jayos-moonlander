@@ -8,10 +8,9 @@ connection; and the udev rule that opens the board to whoever is at the
 machine, without which Keymapp cannot see it. Built for JayOS, usable without
 it.
 
-It moved here from JayOS on 2026-11-12, by the owner's call "Move all zsa
-moonlander keyboard related stuff out of JayOS and into jayos-moonlander; add
-releases to jayos-moonlander", read with the exception that call's Bluetooth
-counterpart made: the UI and QML stay in JayOS. The held-Super panel, the
+It moved here from JayOS on 2026-11-12, on the line JayOS's Bluetooth move
+of the same day drew: everything but the UI and QML, which stay in JayOS, and
+with releases of its own. The held-Super panel, the
 overlay, the setup wizard, the lock screen's chip, the settings and the
 shell's own glue -- the LED colour taken from the wallpaper, the layer that
 follows the focused window, QWERTY for a game -- are JayOS's, and run the
@@ -71,8 +70,8 @@ is kept, so a build can live outside the tree; without one it is `target/`.
 
 ## Linking
 
-The Rust is linked with [mold](https://github.com/rui314/mold), by JayOS's
-owner's call of 2026-11-13. `packaging/steps.sh` appends `-C
+The Rust is linked with [mold](https://github.com/rui314/mold), as JayOS's
+own is since 2026-11-13. `packaging/steps.sh` appends `-C
 link-arg=-fuse-ld=mold` to `RUSTFLAGS` for `build` and `check`, after
 makepkg's own and once, and refuses both before cargo where `ld.mold` is not
 found; both recipes name `mold` among their makedepends. `RUSTFLAGS` and not
@@ -90,10 +89,10 @@ found nothing to fix. Not run: Arch's makepkg.conf and Arch's mold 3.0.0.
 ## Releases
 
 A release is a signed tag, `vMAJOR.MINOR.PATCH`, on `main`, whose `VERSION`
-says its version; `tools/release.sh` makes it, in the owner's checkout, and
-the release workflow checks and publishes it. JayOS builds a release and
-nothing else. `docs/RELEASES.md` has how, and the owner's steps before the
-first one.
+says its version; `tools/release.sh` makes it, in a clone that holds the
+release key, and the release workflow checks and publishes it. JayOS builds a
+release and nothing else. `docs/RELEASES.md` has how, and the steps before
+the first one.
 
 ## Licence
 

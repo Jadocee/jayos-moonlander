@@ -3,17 +3,16 @@
 What this package does, why each piece is the way it is, and what each claim
 stands on. How the shell uses it -- the held-Super panel, the overlay, the
 setup, the layer that follows the focused window -- is JayOS's
-`docs/CONTROLLER.md`, *ZSA Moonlander*.
+`docs/features/CONTROLLER.md`, *ZSA Moonlander*.
 
 ## What moved, and what stayed
 
-On 2026-11-12 the owner asked: "Move all zsa moonlander keyboard related stuff
-out of JayOS and into jayos-moonlander; add releases to jayos-moonlander".
-Asked which reading, the owner chose the one the Bluetooth move of the same
-day made -- everything but the UI and QML -- and that the package reach a
-machine only through JayOS's Moonlander setup, as everything of the
-Moonlander's has since the owner's call of 2026-10-26 that nothing of it is
-installed until somebody opts in from the control room.
+On 2026-11-12 everything of the Moonlander's keyboard moved out of JayOS
+into this package, with releases of its own (`docs/RELEASES.md`), on the line
+JayOS's Bluetooth move of the same day drew: everything but the UI and QML.
+The package reaches a machine only through JayOS's Moonlander setup, as
+everything of the Moonlander's has since 2026-10-26, when JayOS stopped
+installing any of it until somebody opts in from the control room.
 
 | Here, from JayOS at fdde9c4 | Was there |
 |---|---|
