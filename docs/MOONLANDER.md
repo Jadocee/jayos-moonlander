@@ -36,22 +36,63 @@ shell's IPC; and `setup` and `setup-state`. It hands every verb listed in
 
 ## The command
 
-`jayos-moonlander` drives ZSA's kontroll, a command line over Keymapp's gRPC
-API, rather than speaking gRPC from bash. Its header gives each kontroll call
-as the 1.0.4 interface spells it, and the history: JayOS's script once called
-`set-layer 2`, `set-rgb-all r g b 0`, `unset-layer` and `set-brightness`,
-which kontroll 1.0.x refuses, and every call's output went to `/dev/null`, so
-nothing changed and nothing said so; and it tested a TCP port that kontroll
-1.0.1 and later never use on Linux.
+`jayos-moonlander` drives ZSA's kontroll rather than speaking to the board
+from bash. Its header gives each kontroll call as kontroll spells it, and the
+history: JayOS's script once called `set-layer 2`, `set-rgb-all r g b 0`,
+`unset-layer` and `set-brightness`, which kontroll 1.0.x refuses, and every
+call's output went to `/dev/null`, so nothing changed and nothing said so; and
+it tested a TCP port that kontroll 1.0.1 and later never use on Linux.
 
-- **`status` tells three failures apart**: kontroll missing or older than
-  1.0.3, Keymapp not running, and Keymapp running with its API off, which is
-  Keymapp's default. A Keymapp connected to no keyboard is a fourth. Each
-  call is bounded at five seconds, since a Keymapp that accepts the
-  connection and never answers held a call for good.
+### Two kontrolls
+
+kontroll 1 is a client of Keymapp's gRPC API. kontroll 2 opens the board
+itself, over raw HID, and needs no Keymapp. Both take every call the command
+makes in the same spelling, and 2 takes `--keyboard <index>` before any of
+them. What differs is what each says -- 2's `status --json` has no
+`keymapp_version` and gives `current_layer` as null where the board did not
+say one, and its `list` says `(USB)` or `(Bluetooth, ...)` where 1's says
+`(connected)` -- and `connect`, `connect-any` and `disconnect`, which 2 keeps
+only so old scripts run, and which do nothing there. So the command asks
+`kontroll --version`, once a run, where the two differ and nowhere else: an
+answered `status`, and a verb that sets something with no board chosen, make
+the one call they always made. Each call and sentence was read from
+kontroll's source at its tags 1.0.4 and v2.0.0.
+
+- **`status` tells the failures apart.** Under kontroll 1: kontroll missing
+  or older than 1.0.3, Keymapp not running, and Keymapp running with its API
+  off, which is Keymapp's default; a Keymapp connected to no keyboard is a
+  fourth. Under kontroll 2, kontroll's own reason, which is about the board:
+  none found, one no udev rule opens to you, or its words for anything else.
+  `layer` is null where kontroll 2 says the board gave none, rather than 0, a
+  layer JayOS's switching would take for one it can go back to.
+  `keymappApi` says whether Keymapp's API is there, which
+  `jayos-moonlander-osd` reads the layer from: true where kontroll 1 was
+  answered, and under kontroll 2 where the API's socket is. Each call is
+  bounded at five seconds, and one that runs out says so, since a Keymapp
+  that accepts the connection and never answers held a call for good.
+- **`list` is kontroll's list as JSON**,
+  `[{"index":0,"name":"Moonlander MK1","connected":true}]`, `connected` the
+  board the verbs reach: under kontroll 1 the one Keymapp is connected to,
+  and under 2 the kept board, else the first, which kontroll 2 opens when it
+  is named none. `[]` and 0 where kontroll was asked and sees none; `[]` and
+  1, with the reason on stderr, where it could not be asked.
+- **`connect <index>` keeps the board by its name**, in
+  `$XDG_STATE_HOME/jayos-moonlander/keyboard`: an index is a place in a list
+  that changes as boards come and go, and a Keymapp started again connects to
+  whichever board it likes. Every verb that reaches the board finds that name
+  in the list first, and kontroll 2 is given it as `--keyboard`, while
+  Keymapp, under kontroll 1, is connected to it where it is connected to
+  another board or to none. A kept board that is not plugged in is a failure,
+  never the other board. `connect` with no index, and `disconnect`, forget
+  it. Two boards of one model share a name, and kontroll 2 reaches only the
+  first of those anyway. With none kept, the usual case of one board, no
+  verb asks for the list.
 - **`color` takes a colour and chooses none.** JayOS chooses it, from the
   wallpaper's palette; this checks its shape, six hexadecimal digits, so that
   nothing else reaches kontroll's parser, and holds it with `--sustain 0`.
+  `color restore` gives the layout's own colours back, through kontroll's
+  `restore-rgb-leds`, which JayOS asks for when the shell stops colouring
+  the board.
 - **`access` counts a rule for what it grants**, not for naming ZSA's vendor
   id: uaccess, a mode that opens the node to every account, or a group that
   exists and the person is in. Keymapp's AUR package brings zsa-udev, whose
@@ -102,35 +143,51 @@ daemon reads.
 
 ## What has run, and what has only been read
 
-RUN, on 2026-11-12, in a container that is not Arch, with no Moonlander, no
-Keymapp, no kontroll and no udev:
+RUN, last on 2026-12-03, in a container that is not Arch, with no
+Moonlander, no Keymapp, no kontroll and no udev, all of it through
+`tools/check.sh`, which exits 0:
 
-- `cargo test`: 178 tests, the six support modules' and the two programs'
-  unit tests, as they ran in JayOS's workspace, all passing.
-- `tests/shell/test-cli.sh`, 58 assertions: every verb against a stand-in
-  kontroll that records what it is asked and refuses what 1.0.x refuses, and
-  `access` over rules written there in the shapes zsa-udev's take.
+- `cargo test`: 179 tests, the six support modules' and the two programs'
+  unit tests, all passing; `cargo clippy --all-targets -- -D warnings`, whose
+  incompatible_msrv holds the code to the `rust-version` Cargo.toml states;
+  and rustfmt.
+- `tests/shell/test-cli.sh`, 94 assertions: every verb against a stand-in
+  kontroll that records what it is asked and refuses what kontroll refuses,
+  once as 1.0.4 and once as 2.0.0, and `access` over rules written there in
+  the shapes zsa-udev's take.
 - `tests/shell/test-layers.sh`, 13: the built `jayos-keymapp-layers` over a
   database python3's sqlite3 writes in the schema third-party readers of
   Keymapp's show, and `jayos-moonlander status` through it.
 - `tests/shell/test-osd.sh`, 39: the built daemon against a fake USB tree, a
   fake Keymapp speaking HTTP/2 and gRPC on a Unix socket, and an `osd.sh`
   that writes down what it is asked.
-- `tests/shell/test-packaging.sh` and `tests/shell/test-release.sh`
+- `tests/shell/test-packaging.sh`, 44, and `tests/shell/test-release.sh`, 57
   (`docs/RELEASES.md` has those).
-- Sixteen mutations, each restored byte for byte afterwards, and each failed
-  its suite: in the command, `color`'s shape check loosened, a failed colour
-  let through, `access` blind to uaccess, `layer` called unbounded, and Oryx's
-  "Layer" taken for a name; in `packaging/steps.sh`, the rule installed under
-  `/etc`, the NEEDED gate let through, and `test-osd.sh` left out of `check`;
-  in the install file, the trigger before the reload; in the recipe, systemd
-  dropped from `depends` and the install file not named; a path added to
-  `contract/files.txt` that nothing installs; the command's version drifting
-  from `VERSION`; a verb renamed with the contract left stale, which
-  `tools/contract.sh` failed; the rule's hidraw line dropped; and, rebuilt,
-  the daemon looking for its helper in JayOS's directory again.
+- Sixteen mutations on 2026-11-12, each restored byte for byte afterwards, and
+  each failed its suite: in the command, `color`'s shape check loosened, a
+  failed colour let through, `access` blind to uaccess, `layer` called
+  unbounded, and Oryx's "Layer" taken for a name; in `packaging/steps.sh`, the
+  rule installed under `/etc`, the NEEDED gate let through, and `test-osd.sh`
+  left out of `check`; in the install file, the trigger before the reload; in
+  the recipe, systemd dropped from `depends` and the install file not named; a
+  path added to `contract/files.txt` that nothing installs; the command's
+  version drifting from `VERSION`; a verb renamed with the contract left stale,
+  which `tools/contract.sh` failed; the rule's hidraw line dropped; and,
+  rebuilt, the daemon looking for its helper in JayOS's directory again.
+- Seventeen more on 2026-12-03, each made in a copy of the command, and each
+  failed `tests/shell/test-cli.sh`: `color restore` asking for another call;
+  kontroll 1's connected board not marked in `list`; kontroll 2 finding no
+  board made a failure of `list`; Keymapp left connected to the other board;
+  kontroll 2 not given the kept board, and kontroll 1 given `--keyboard`; a
+  kept board that is unplugged let through, and a board kept by its index;
+  the version asked on every call, and on an answered `status`; `keymappApi`
+  always true; a layer kontroll 2 did not say read as 0; a call that runs out
+  not said; `list` unbounded; kontroll 2 sent `connect`; `disconnect`
+  keeping the board; and kontroll 2's sentence for a board no rule opens not
+  read.
 
-READ, not run: a real Keymapp database, Keymapp's API, kontroll itself (its
-interface was run once against a stand-in Keymapp in JayOS's history), a ZSA
+READ, not run: a real Keymapp database, Keymapp's API, kontroll itself (1's
+interface was run once against a stand-in Keymapp in JayOS's history, and
+2's calls, output and sentences are read from its source at v2.0.0), a ZSA
 keyboard on a real bus, udev and logind acting on the rule, pacman running
 the install file, and makepkg.

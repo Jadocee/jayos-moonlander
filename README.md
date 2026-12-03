@@ -25,7 +25,7 @@ a fake Keymapp, and `docs/MOONLANDER.md` says which claims stand on what.
 | `src/bin/jayos-keymapp-layers.rs` | Keymapp's database, read-only: the revision on the keyboard, its layers' titles and keys. `names`, `parse`, `name <n>` and `layout`. |
 | `src/bin/jayos-moonlander-osd.rs` | The popups' daemon: the USB bus through inotify, Keymapp's layer over its gRPC socket, the shell's `osd.sh` for a popup, and three files for the shell. |
 | `src/support/` | Six files of JayOS's `jayos-core`, copied; its `mod.rs` says why a copy. |
-| `src/jayos-moonlander` | The command: `status`, `layer-names`, `layer`, `unset-layer`, `brightness`, `color`, `connect`, `disconnect`, `access` and `version`. Bash over kontroll, as it was in JayOS. |
+| `src/jayos-moonlander` | The command: `status`, `layer-names`, `list`, `layer`, `unset-layer`, `brightness`, `color`, `connect`, `disconnect`, `access` and `version`. Bash over kontroll, 1 through Keymapp's API or 2 on its own. |
 | `share/udev/70-zsa-uaccess.rules` | The rule that opens the board, installed to `/usr/lib/udev/rules.d/`. It says why this one and not ZSA's own. |
 | `contract/` | What JayOS tests its side against: the verbs, the daemon's files, the packaging steps and every installed path. See `contract/README.md`. |
 | `packaging/steps.sh` | Every build flag, proof and installed file, once, for both recipes. |
@@ -52,7 +52,8 @@ the control room runs -- nothing of the Moonlander's is installed until
 somebody opts in there.
 
 Without JayOS: `jayos-moonlander status` and the other verbs work from a
-terminal once Keymapp's API is started in its settings, and
+terminal, under kontroll 2 as they are and under kontroll 1 once Keymapp's API
+is started in its settings, and
 `jayos-moonlander-osd --probe` prints what the daemon sees. The daemon's
 popups go through JayOS's `osd.sh`; without one, it watches and says nothing.
 
