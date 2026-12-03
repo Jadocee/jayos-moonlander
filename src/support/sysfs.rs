@@ -71,7 +71,7 @@ pub fn entry_names(dir: impl AsRef<Path>) -> Vec<String> {
 /// A DualSense reports itself under `power_supply` too, so on a desktop with a
 /// controller plugged in the naive check says "laptop" -- and then the shell
 /// draws a battery indicator for a gamepad and hides the settings a desktop
-/// wants. docs/HARDWARE.md records this; it is the same rule as `hw.sh has laptop`.
+/// wants. JayOS's docs/system/HARDWARE.md records this; it is the same rule as `hw.sh has laptop`.
 pub fn is_laptop() -> bool {
     for entry in entries("/sys/class/power_supply") {
         let kind = read(entry.join("type")).unwrap_or_default();

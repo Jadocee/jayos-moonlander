@@ -19,6 +19,9 @@
 # (docs/MOONLANDER.md) and held here against a stand-in kontroll that records
 # what it is asked. The cases came from JayOS's tools/test-moonlander.sh at
 # fdde9c4, with the shell's verbs -- theme, panel, watch, qwerty -- left there.
+# The rows for kontroll 2, which opens the board itself, are its calls as its
+# source at v2.0.0 takes them and its sentences as that source says them:
+# read, since no kontroll 2 has run here.
 #
 # JAYOS_MOONLANDER_CLI names the command to run, src/jayos-moonlander unless
 # set; the layer names come from a stand-in jayos-keymapp-layers either way,
@@ -57,25 +60,48 @@ strip_sh() { sed -E '/^[[:space:]]*#/d; s/[[:space:]]+#.*$//' "$1"; }
 # ── the verbs, against a stand-in kontroll ───────────────────────────────────
 step "jayos-moonlander asks kontroll 1.0.4 what it takes"
 
-# kontroll: records its argv, one call a line, then answers. `status --json`
-# prints $KANSWER, or fails with its words when it starts `fail:`; anything
-# 1.0.x would refuse as a usage error is refused here too, with its status 2,
-# so a call in the old spelling fails the way it failed on a real machine.
-# KFAIL makes every other call fail as a Keymapp that does not answer would,
-# and KHANG makes it hang.
+# kontroll: records its argv, one call a line, then answers. `--version` says
+# $KVERSION, 1.0.4 unless set, and is recorded apart, in $VLOG, so that the
+# calls a verb makes read the same under either kontroll. `status --json`
+# prints $KANSWER and `list` $KLIST, or fails with its words when it starts
+# `fail:`; anything kontroll would refuse as a usage error is refused here
+# too, with its status 2 -- `--keyboard` among it under 1.x, which has no
+# such flag -- so a call in the old spelling fails the way it failed on a
+# real machine. KFAIL makes every other call fail as a Keymapp that does not
+# answer would, and KHANG makes it, and `list`, hang.
 FAKE="$WORK/fake"; mkdir -p "$FAKE" "$WORK/home"
 KLOG="$WORK/kontroll.log"
+VLOG="$WORK/kontroll-version.log"
 KANSWER="$WORK/kontroll-answer"
+KLIST="$WORK/kontroll-list"
+: > "$VLOG"; : > "$KLIST"
 cat > "$FAKE/kontroll" <<STUB
 #!/usr/bin/env bash
+v="\${KVERSION:-1.0.4}"
+if [[ "\$*" == --version ]]; then
+    printf '%s\n' "\$*" >> "$VLOG"
+    echo "Kontroll \$v"; exit 0
+fi
 printf '%s\n' "\$*" >> "$KLOG"
-case "\$*" in
+args="\$*"
+if [[ "\${1:-}" == --keyboard ]]; then
+    [[ "\$v" == 1.* ]] && { echo "error: unexpected argument '--keyboard' found" >&2; exit 2; }
+    [[ "\${2:-}" =~ ^[0-9]+\$ ]] || { echo "error: invalid value for '--keyboard <INDEX>'" >&2; exit 2; }
+    args="\${*:3}"
+fi
+case "\$args" in
     "status --json")
         a=\$(cat "$KANSWER")
         [[ "\$a" == fail:* ]] && { echo "\${a#fail:}" >&2; exit 1; }
         [[ "\$a" == old ]] && { echo "error: unexpected argument '--json' found" >&2; exit 2; }
         printf '%s\n' "\$a"; exit 0 ;;
-    "set-layer --index "[0-9]*|"set-rgb-all --color #"??????" --sustain 0"|connect-any|"connect --index "[0-9]*|disconnect|\
+    list)
+        [[ -n "\${KHANG:-}" ]] && exec sleep 60
+        a=\$(cat "$KLIST")
+        [[ "\$a" == fail:* ]] && { echo "\${a#fail:}" >&2; exit 1; }
+        [[ -n "\$a" ]] && printf '%s\n' "\$a"
+        exit 0 ;;
+    "set-layer --index "[0-9]*|"set-rgb-all --color #"??????" --sustain 0"|restore-rgb-leds|connect-any|"connect --index "[0-9]*|disconnect|\
 "increase-brightness --steps "[0-9]*|"decrease-brightness --steps "[0-9]*)
         [[ -n "\${KFAIL:-}" ]] && { echo "Keymapp socket not found" >&2; exit 1; }
         [[ -n "\${KHANG:-}" ]] && exec sleep 60
@@ -99,19 +125,33 @@ case "$2" in 0) echo Base ;; 1) echo Symbols ;; 2) printf 'Tab\there "q" back\\\
 STUB
 chmod +x "$FAKE"/*
 
+KVERSION=""
 ml() { # ml <verb...> -> stdout, with $? the command's
     env -i HOME="$WORK/home" PATH="$FAKE:/usr/bin:/bin" QS_PKG_BIN_DIR="$FAKE" \
-        ${NO_KEYMAPP:+NO_KEYMAPP=1} ${KFAIL:+KFAIL=1} ${KHANG:+KHANG=1} bash "$CLI" "$@" 2>/dev/null
+        ${NO_KEYMAPP:+NO_KEYMAPP=1} ${KFAIL:+KFAIL=1} ${KHANG:+KHANG=1} ${KVERSION:+KVERSION=$KVERSION} \
+        bash "$CLI" "$@" 2>/dev/null
+}
+ml_err() { # ml_err <verb...> -> stderr alone, with $? the command's
+    env -i HOME="$WORK/home" PATH="$FAKE:/usr/bin:/bin" QS_PKG_BIN_DIR="$FAKE" \
+        ${NO_KEYMAPP:+NO_KEYMAPP=1} ${KFAIL:+KFAIL=1} ${KHANG:+KHANG=1} ${KVERSION:+KVERSION=$KVERSION} \
+        bash "$CLI" "$@" 2>&1 >/dev/null
 }
 calls() { cat "$KLOG" 2>/dev/null; : > "$KLOG"; }
+# How many times kontroll was asked its version since the last call of this.
+asked_version() { grep -c . "$VLOG"; : > "$VLOG"; }
+kept() { [[ -e "$CHOSEN" ]] && cat "$CHOSEN" || echo none; }
+CHOSEN="$WORK/home/.local/state/jayos-moonlander/keyboard"
 kb() { printf '{"keymapp_version":"1.3.4","kontroll_version":"1.0.3","keyboard":%s}' "$1"; }
 
 printf '%s' "$(kb '{"friendly_name":"Moonlander MK1","firmware_version":"x","current_layer":1}')" > "$KANSWER"
-check "status: the live layer and its name" \
-    '{"available":true,"connected":true,"keyboard":"Moonlander MK1","layer":1,"layerName":"Symbols"}' "$(ml status)"
+check "status: the live layer and its name, and Keymapp's API, which answered" \
+    '{"available":true,"connected":true,"keyboard":"Moonlander MK1","layer":1,"layerName":"Symbols","keymappApi":true}' "$(ml status)"
 check "asked as status --json, once" "status --json" "$(calls)"
-check "and status is what no verb means" '{"available":true,"connected":true,"keyboard":"Moonlander MK1","layer":1,"layerName":"Symbols"}' "$(ml)"
+check "and status is what no verb means" '{"available":true,"connected":true,"keyboard":"Moonlander MK1","layer":1,"layerName":"Symbols","keymappApi":true}' "$(ml)"
 calls >/dev/null
+ml layer 2 >/dev/null; ml color '#89b4fa' >/dev/null; calls >/dev/null
+check "with no board chosen, an answered status and a set ask kontroll nothing more, its version included" \
+    "0" "$(asked_version)"
 
 printf '%s' "$(kb '{"friendly_name":"Moon\\lander \"MK1\"","firmware_version":"x","current_layer":2}')" > "$KANSWER"
 OUT=$(ml status); calls >/dev/null
@@ -137,7 +177,7 @@ OUT=$(NO_KEYMAPP=1 ml status); calls >/dev/null
 check "no Keymapp process: Keymapp is not running" "Keymapp is not running" "$(jq -r .reason <<< "$OUT")"
 OUT=$(ml status); calls >/dev/null
 has   "Keymapp running, no answer: the API, with kontroll's own words" "$(jq -r .reason <<< "$OUT")" \
-      "^Keymapp's API did not answer .*\(Keymapp socket not found at /s/keymapp\.sock"
+      "^Keymapp's API did not answer: start it in Keymapp's settings \(Keymapp socket not found at /s/keymapp\.sock"
 
 printf 'old' > "$KANSWER"
 OUT=$(ml status); calls >/dev/null
@@ -167,10 +207,61 @@ for bad_args in "sideways" "up 0" "up 256" "up x"; do
     ml brightness $bad_args >/dev/null; ST=$?
     check "brightness $bad_args: refused, nothing asked" "1|" "$ST|$(calls)"
 done
-ml connect >/dev/null; check "connect: connect-any" "connect-any" "$(calls)"
-ml connect 1 >/dev/null; check "connect 1: connect --index 1" "connect --index 1" "$(calls)"
+# list, and the board the verbs reach where there are two.
+printf '0: Moonlander MK1 (connected)\n1: Voyager \n' > "$KLIST"
+: > "$VLOG"
+OUT=$(ml list); ST=$?
+check "list: kontroll's list as JSON, the board Keymapp is connected to marked" \
+    '[{"index":0,"name":"Moonlander MK1","connected":true},{"index":1,"name":"Voyager","connected":false}]|0|list' \
+    "$OUT|$ST|$(calls)"
+check "and kontroll asked which it is, once" "1" "$(asked_version)"
+printf 'fail:Keymapp socket not found at /s/keymapp.sock, make sure Keymapp is running and the API is started.' > "$KLIST"
+OUT=$(ml list); ST=$?; ERR=$(ml_err list); calls >/dev/null
+check "a list kontroll cannot give: [] and 1" "[]|1" "$OUT|$ST"
+has   "and kontroll's reason on stderr" "$ERR" '^Keymapp socket not found at /s/keymapp\.sock'
+: > "$KLIST"
+OUT=$(ml list); ST=$?; calls >/dev/null
+check "a Keymapp that sees no keyboard: [] and 0" "[]|0" "$OUT|$ST"
+OUT=$(env -i HOME="$WORK/home" PATH="/usr/bin:/bin" bash "$CLI" list 2>/dev/null); ST=$?
+check "no kontroll: [] and 1" "[]|1" "$OUT|$ST"
+
+printf '0: Moonlander MK1 (connected)\n1: Voyager \n' > "$KLIST"
+ml connect >/dev/null; check "connect: connect-any, and no board kept" "connect-any|none" "$(calls)|$(kept)"
+OUT=$(ml connect 1); ST=$?
+check "connect 1: the list read, then connect --index 1, and the board's name said" \
+    "Voyager|0|list connect --index 1" "$OUT|$ST|$(calls | paste -sd' ')"
+check "and the board kept by its name, not its place in the list" "Voyager" "$(kept)"
+ml layer 3 >/dev/null
+check "a verb with Voyager kept and Keymapp connected to the Moonlander: Voyager connected first" \
+    "list|connect --index 1|set-layer --index 3" "$(calls | paste -sd'|')"
+printf '0: Voyager (connected)\n1: Moonlander MK1 \n' > "$KLIST"
+ml layer 3 >/dev/null
+check "and Keymapp back, connected to it at another place: the list read, nothing else" \
+    "list|set-layer --index 3" "$(calls | paste -sd'|')"
+printf '0: Moonlander MK1 (connected)\n' > "$KLIST"
+ERR=$(ml_err layer 3); ST=$?
+check "and Voyager unplugged: a failure that says so, the Moonlander left alone" \
+    "1|Voyager, the keyboard chosen with connect, is not plugged in|list" "$ST|$ERR|$(calls | paste -sd'|')"
+OUT=$(ml status); calls >/dev/null
+check "and status says the same" \
+    '{"available":false,"reason":"Voyager, the keyboard chosen with connect, is not plugged in"}' "$OUT"
+printf '0: Moonlander MK1 \n1: Voyager \n' > "$KLIST"
+ERR=$(KFAIL=1 ml_err layer 3); ST=$?
+check "and a Keymapp that will not connect to it: a failure that says so, nothing set" \
+    "1|Keymapp would not connect to Voyager: Keymapp socket not found|list connect --index 1" \
+    "$ST|$ERR|$(calls | paste -sd' ')"
 ml connect x >/dev/null; ST=$?; check "connect x: refused, nothing asked" "1|" "$ST|$(calls)"
-ml disconnect >/dev/null; check "disconnect" "disconnect" "$(calls)"
+ERR=$(ml_err connect 5); ST=$?
+check "connect 5, a keyboard the list does not have: refused, only the list asked" \
+    "1|there is no keyboard 5 (jayos-moonlander list)|list|Voyager" "$ST|$ERR|$(calls | paste -sd'|')|$(kept)"
+ml disconnect >/dev/null
+check "disconnect: Keymapp's connection ended, and no board kept" "disconnect|none" "$(calls)|$(kept)"
+: > "$VLOG"
+
+OUT=$(ml color restore); ST=$?
+check "color restore: the layout's own colours back, and nothing said" "|0|restore-rgb-leds" "$OUT|$ST|$(calls)"
+KFAIL=1 ml color restore >/dev/null; ST=$?; calls >/dev/null
+check "and a restore kontroll fails is a failure" "1" "$ST"
 
 check "color #89b4fa: held, and said" "#89b4fa|set-rgb-all --color #89b4fa --sustain 0" "$(ml color '#89b4fa')|$(calls)"
 check "and without its #" "#cba6f7|set-rgb-all --color #cba6f7 --sustain 0" "$(ml color cba6f7)|$(calls)"
@@ -189,13 +280,92 @@ check "version: VERSION's" "$(cat "$ROOT/VERSION")" "$(ml version)"
 # since JayOS runs `color` in the wallpaper's background and `layer` from a
 # keybinding, where a stuck call is a process nobody sees.
 T0=$SECONDS
-KHANG=1 ml layer 2 >/dev/null; ST=$?; calls >/dev/null
-check "a kontroll that never answers: given up on, as a failure, within its five seconds" "1|yes" \
-    "$ST|$( (( SECONDS - T0 <= 8 )) && echo yes || echo "no, $(( SECONDS - T0 ))s")"
-check "and every call but status's is made through the bounded one" "" \
-    "$(grep -nE '(^|[^_[:alnum:]-])kontroll (set|connect|disconnect|increase|decrease)' <<< "$(strip_sh "$CLI")")"
+ERR=$(KHANG=1 ml_err layer 2); ST=$?; calls >/dev/null
+check "a kontroll that never answers: given up on, as a failure that says so, within its five seconds" \
+    "1|kontroll did not answer within 5 seconds|yes" \
+    "$ST|$ERR|$( (( SECONDS - T0 <= 8 )) && echo yes || echo "no, $(( SECONDS - T0 ))s")"
+T0=$SECONDS
+OUT=$(KHANG=1 ml list); ST=$?; calls >/dev/null
+check "and a list it never gives: [] and 1, within the same" "[]|1|yes" \
+    "$OUT|$ST|$( (( SECONDS - T0 <= 8 )) && echo yes || echo "no, $(( SECONDS - T0 ))s")"
+check "and every kontroll the command runs is bounded" "" \
+    "$(grep -nE '(^|[;&|({]|\$\(|(then|do|else)[[:space:]])[[:space:]]*kontroll([[:space:]]|$)' <<< "$(strip_sh "$CLI")")"
 check "and it reads nothing of the shell's: no settings.json, palette or session" "" \
     "$(grep -nE 'settings\.json|qs_settings|QS_COLORS|qs_colors|hyprctl|quickshell|SHELL_QML' <<< "$(strip_sh "$CLI")")"
+
+# ── kontroll 2 ───────────────────────────────────────────────────────────────
+step "and kontroll 2, which opens the board itself and needs no Keymapp"
+
+KVERSION=2.0.0
+v2kb() { printf '{\n  "kontroll_version": "2.0.0",\n  "keyboard": %s\n}' "$1"; }
+printf '%s' "$(v2kb '{"friendly_name":"Moonlander MK1","transport":"Usb","firmware_version":"x","current_layer":1,"protocol_version":1}')" > "$KANSWER"
+: > "$VLOG"
+check "status: the layer and its name, and no Keymapp API where its socket is not" \
+    '{"available":true,"connected":true,"keyboard":"Moonlander MK1","layer":1,"layerName":"Symbols","keymappApi":false}' \
+    "$(ml status)"
+check "asked as status --json, once, and its version not asked" "status --json|0" "$(calls)|$(asked_version)"
+printf '%s' "$(v2kb '{"friendly_name":"Moonlander MK1","transport":"Usb","firmware_version":"x","current_layer":null,"protocol_version":null}')" > "$KANSWER"
+check "a board that did not say its layer: null, not layer 0, and no name" "null|" \
+    "$(ml status | jq -r '"\(.layer)|\(.layerName)"')"
+calls >/dev/null
+SOCK="$WORK/home/.config/.keymapp/keymapp.sock"
+mkdir -p "${SOCK%/*}"
+if command -v python3 >/dev/null 2>&1 \
+        && python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$SOCK" 2>/dev/null; then
+    check "and Keymapp's API there where its socket is" "true" "$(ml status | jq -r .keymappApi)"
+    calls >/dev/null
+    rm -f "$SOCK"
+else
+    skip "Keymapp's socket under kontroll 2 not exercised: python3 could not make one"
+fi
+printf 'fail:No ZSA keyboard found. Plug one in, or bond a Wireless Voyager over Bluetooth.' > "$KANSWER"
+check "no board: said in this command's words" "kontroll finds no ZSA keyboard" "$(ml status | jq -r .reason)"
+printf "fail:No permission to open the keyboard (Permission denied). Install ZSA's udev rules." > "$KANSWER"
+check "a board nothing opens to you: said as that" \
+    "kontroll may not open the keyboard: no udev rule opens it to you" "$(ml status | jq -r .reason)"
+printf 'fail:The keyboard did not answer.' > "$KANSWER"
+check "anything else: kontroll's own words, and nothing of Keymapp's" \
+    "kontroll could not reach the keyboard: The keyboard did not answer." "$(NO_KEYMAPP=1 ml status | jq -r .reason)"
+calls >/dev/null
+
+printf '0: Moonlander MK1 (USB)\n1: Voyager (Bluetooth, not bonded)\n' > "$KLIST"
+OUT=$(ml list); ST=$?
+check "list: the boards, the first the one kontroll opens when named none" \
+    '[{"index":0,"name":"Moonlander MK1","connected":true},{"index":1,"name":"Voyager","connected":false}]|0|list' \
+    "$OUT|$ST|$(calls)"
+printf 'fail:No ZSA keyboard found. Plug one in, or bond a Wireless Voyager over Bluetooth.' > "$KLIST"
+OUT=$(ml list); ST=$?; calls >/dev/null
+check "and none found: [] and 0, since kontroll was asked and answered" "[]|0" "$OUT|$ST"
+
+printf '0: Moonlander MK1 (USB)\n1: Voyager (USB)\n' > "$KLIST"
+OUT=$(ml connect 1); ST=$?
+check "connect 1: only the list read, and the board kept by its name" "Voyager|0|list|Voyager" \
+    "$OUT|$ST|$(calls)|$(kept)"
+check "and list marks the kept board, not the first" "false|true" "$(ml list | jq -r 'map(.connected) | join("|")')"
+calls >/dev/null
+ml layer 3 >/dev/null
+check "layer 3: --keyboard 1, the kept board" "list|--keyboard 1 set-layer --index 3" "$(calls | paste -sd'|')"
+ml color restore >/dev/null
+check "color restore: the same board" "list|--keyboard 1 restore-rgb-leds" "$(calls | paste -sd'|')"
+ml brightness up 2 >/dev/null
+check "brightness: the same board" "list|--keyboard 1 increase-brightness --steps 2" "$(calls | paste -sd'|')"
+ml status >/dev/null
+check "status: the same board" "list|--keyboard 1 status --json" "$(calls | paste -sd'|')"
+printf '0: Voyager (USB)\n1: Moonlander MK1 (USB)\n' > "$KLIST"
+ml layer 3 >/dev/null
+check "and the boards back in another order: still the kept one" "list|--keyboard 0 set-layer --index 3" \
+    "$(calls | paste -sd'|')"
+printf '0: Moonlander MK1 (USB)\n' > "$KLIST"
+ERR=$(ml_err layer 3); ST=$?
+check "and it unplugged: a failure that says so, not the other board" \
+    "1|Voyager, the keyboard chosen with connect, is not plugged in|list" "$ST|$ERR|$(calls | paste -sd'|')"
+ml connect >/dev/null; ST=$?
+check "connect with no index: any board, the choice forgotten, kontroll not asked" "0||none" "$ST|$(calls)|$(kept)"
+ml connect 0 >/dev/null; calls >/dev/null
+ml disconnect >/dev/null; ST=$?
+check "disconnect: the choice forgotten, and kontroll, which keeps no connection, not asked" "0||none" \
+    "$ST|$(calls)|$(kept)"
+KVERSION=""
 
 # The layer names: through the package's own jayos-keymapp-layers, found
 # where the package puts it, and the envelope even where it is missing.

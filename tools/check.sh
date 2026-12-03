@@ -17,8 +17,9 @@
 # whose shape this is.
 #
 # What runs: every script's syntax, the contract against the code, the crate
-# built, its unit tests -- 178 on 2026-11-12, in support/ and the two
-# programs -- rustfmt's verdict, and then every tests/shell/test-*.sh, the
+# built, its unit tests -- in support/ and the two programs -- clippy's
+# verdict under the crate's rust-version, rustfmt's verdict, and then every
+# tests/shell/test-*.sh, the
 # ones that run a program over the debug build just made rather than
 # whatever release build an earlier run left. tools/release.sh runs this
 # over a worktree of the commit it is asked to tag, and the release workflow
@@ -125,10 +126,20 @@ run "contract" bash tools/contract.sh
 # counted skip, since a machine with cargo and no rustfmt is not one with
 # findings.
 step "the crate: build, tests and format"
+# Where cargo builds: an absolute CARGO_TARGET_DIR the caller set, so a
+# machine that keeps its builds outside this tree -- a shared target
+# directory, a scratch disk -- is not made to build a second copy inside it;
+# else target/ here, and a relative one under this tree, as cargo reads one
+# from here. Resolved out here and exported, because rust_checks runs in
+# run's pipeline, a subshell whose exports end with it, and the suites below
+# are pointed at the debug build it made.
+if [[ "${CARGO_TARGET_DIR:-}" == /* ]]; then
+    TARGET_DIR="$CARGO_TARGET_DIR"
+else
+    TARGET_DIR="$ROOT/${CARGO_TARGET_DIR:-target}"
+fi
+export CARGO_TARGET_DIR="$TARGET_DIR"
 rust_checks() {
-    # Under the tree whatever the building user set globally, so the debug
-    # build below is where JAYOS_MOONLANDER_BIN_DIR says it is.
-    export CARGO_TARGET_DIR="$ROOT/target"
     if ! command -v cargo >/dev/null 2>&1; then
         echo "  no cargo, so the crate was not built or tested"
         return 2
@@ -145,6 +156,16 @@ rust_checks() {
     fi
     env "${link[@]}" cargo build --locked || return 1
     env "${link[@]}" cargo test --locked || return 1
+    # clippy, warnings refused, under the rust-version Cargo.toml declares:
+    # its incompatible_msrv lint names a call that version does not have, so
+    # the floor the manifest states is one the code keeps. A counted skip
+    # where clippy is not installed, as rustfmt's below.
+    if cargo clippy --version >/dev/null 2>&1; then
+        env "${link[@]}" cargo clippy --locked --all-targets -- -D warnings || return 1
+        echo "  clippy finds nothing, the crate's rust-version among it"
+    else
+        echo "  skip clippy not exercised: cargo clippy is not installed"
+    fi
     if cargo fmt --version >/dev/null 2>&1; then
         cargo fmt --check || return 1
         echo "  the crate is formatted as rustfmt.toml says"
@@ -153,8 +174,8 @@ rust_checks() {
     fi
 }
 run "the crate" rust_checks
-[[ -x target/debug/jayos-keymapp-layers && -x target/debug/jayos-moonlander-osd ]] \
-    && export JAYOS_MOONLANDER_BIN_DIR="$ROOT/target/debug"
+[[ -x "$TARGET_DIR/debug/jayos-keymapp-layers" && -x "$TARGET_DIR/debug/jayos-moonlander-osd" ]] \
+    && export JAYOS_MOONLANDER_BIN_DIR="$TARGET_DIR/debug"
 
 # nullglob, so a tree with no suites runs none rather than one named by the
 # unexpanded pattern -- which failed as "No such file or directory" -- and the

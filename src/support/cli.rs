@@ -85,7 +85,7 @@
 //!                       Keymapp's database. moonlander.sh and
 //!                       jayos-moonlander-osd run it bare, and the held-Super
 //!                       panel's Process runs `layout`, a verb, with no flag.
-//!   jayos-osk-controller   --probe and --devices are the diagnostics docs/OSK.md and
+//!   jayos-osk-controller   --probe and --devices are the diagnostics docs/features/OSK.md and
 //!                       doctor tell people to run; ControllerService.qml
 //!                       starts it bare, as a daemon.
 //!   jayos-wallpaper-search ddg_search.sh is the only caller, and its unknown-verb

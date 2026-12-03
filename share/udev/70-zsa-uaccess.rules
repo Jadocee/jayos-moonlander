@@ -2,10 +2,9 @@
 # bootloader, opened to whoever is sitting at the machine.
 #
 # Installed by the jayos-moonlander package into /usr/lib/udev/rules.d. JayOS
-# builds the package only from its Moonlander setup in the control room, by
-# the owner's call on 2026-10-26 that nothing of the Moonlander's is installed
-# until somebody opts in there, so the rule arrives when the setup is run and
-# not before. Until 2026-11-12 JayOS's root helper wrote it into
+# builds the package only from its Moonlander setup in the control room --
+# nothing of the Moonlander's is installed until somebody opts in there, since
+# 2026-10-26 -- so the rule arrives when the setup is run and not before. Until 2026-11-12 JayOS's root helper wrote it into
 # /etc/udev/rules.d (jayos-app-install's zsa-rule verb, now gone); a copy left
 # there masks this one by basename and says the same. Keymapp has to open the
 # keyboard to read its layer, light it or flash it, and kontroll, the layer

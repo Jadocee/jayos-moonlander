@@ -5,23 +5,27 @@ description = "ZSA Moonlander support for the JayOS shell: Keymapp's layer names
 # since a release is VERSION's and the binaries report this one.
 version = "1.0.0"
 edition = "2021"
-# jayos's workspace floor, which these binaries were built under before the move.
-rust-version = "1.85"
+# The oldest Rust that builds this, which is rusqlite's: 0.43 declares 1.89,
+# and resolver 3 picks no dependency that wants a newer one. Raised from 1.85,
+# jayos's floor when the code moved here, with rusqlite from 0.32; JayOS's
+# workspace sets the same 1.89. Held by `cargo clippy` under its
+# incompatible_msrv lint, which names any call this version does not have.
+rust-version = "1.89"
 license = "MIT"
 resolver = "3"
 repository = "https://github.com/Jadocee/jayos-moonlander"
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-libc = "0.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+libc = "0.2.191"
 # SQLite, for jayos-keymapp-layers. Keymapp keeps the layout it flashed in its
 # own database and that is the only local source for the layer NAMES; the shell
 # read it by shelling to sqlite3, which made a CLI that is not installed by
 # default the difference between "Symbols" and "layer 3". `bundled` compiles
 # SQLite itself, as jayos's workspace had it: this is built on a machine that
 # may not have the development headers, and its version is the lockfile's.
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

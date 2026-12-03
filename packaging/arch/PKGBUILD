@@ -42,8 +42,8 @@ depends=('glibc' 'gcc-libs' 'bash' 'jq' 'coreutils' 'procps-ng' 'gawk' 'grep' 's
 # them first, through its jayos-aur, and this package answers without them
 # -- `status` says kontroll is not installed, and the plug popups need
 # neither.
-optdepends=('zsa-keymapp-bin: Keymapp, whose API the layer, the LEDs and the names come from'
-            'zsa-kontroll: kontroll 1.0.4, the command every verb that sets something runs')
+optdepends=('zsa-keymapp-bin: Keymapp, whose API kontroll 1 and the layer popups read, and whose database the names come from'
+            'zsa-kontroll: kontroll, 1 through Keymapp or 2 on its own, the command every verb that sets something runs')
 # cargo is provided by the rustup package as well as by rust, so either
 # toolchain satisfies makepkg; git for JayOS's recipe's source line, kept
 # here so that both recipes ask for the same makedepends; and mold, which

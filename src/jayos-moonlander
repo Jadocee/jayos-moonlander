@@ -1,57 +1,80 @@
 #!/usr/bin/env bash
 #
-# A ZSA keyboard, through Keymapp's API and the udev rules that open it.
+# A ZSA keyboard, through kontroll and the udev rules that open it.
 #
-#   jayos-moonlander status              JSON: available, keyboard, layer, layerName
+#   jayos-moonlander status              JSON: available, keyboard, layer, layerName, keymappApi
 #   jayos-moonlander layer-names         JSON: the layer names Keymapp flashed
+#   jayos-moonlander list                JSON: the ZSA keyboards kontroll sees
 #   jayos-moonlander layer <n>           switch to a layer
 #   jayos-moonlander unset-layer         return to the base layer, 0
 #   jayos-moonlander brightness up|down [steps]
 #   jayos-moonlander color <#rrggbb>     every LED that colour, until changed
-#   jayos-moonlander connect [index] | disconnect
+#   jayos-moonlander color restore       the layout's own colours back
+#   jayos-moonlander connect [index]     the board the verbs reach, from list; none: any
+#   jayos-moonlander disconnect          no board chosen, and Keymapp's connection ended
 #   jayos-moonlander access              whether a udev rule lets you open the keyboard
 #   jayos-moonlander version             this package's version
 #
 # Exit 0 when the verb did what it says, 1 when it did not, with a line on
-# stderr saying why; `status`, `layer-names` and `access` answer in full
-# either way, since a reason is their answer.
+# stderr saying why; `status`, `layer-names`, `list` and `access` answer in
+# full either way, since a reason is their answer.
 #
-# MOVED FROM JayOS on 2026-11-12, by the owner's call "Move all zsa moonlander
-# keyboard related stuff out of JayOS and into jayos-moonlander". These verbs
-# were JayOS's config/common/scripts/hypr/moonlander.sh, which keeps what is
-# the shell's own -- the LED colour taken from the wallpaper's palette, the
-# layer switching that follows the focused window, QWERTY for a game or a
-# while, the held-Super panel, the overlay and the setup -- and hands every
-# verb here on. Everything here asks only the board, Keymapp and the udev
-# rules, and reads nothing of the shell's: no settings.json, no palette, no
-# session. The reasoning moved with the code (docs/MOONLANDER.md).
+# MOVED FROM JayOS on 2026-11-12, with everything of the keyboard's but the
+# UI and QML. These verbs were JayOS's config/common/scripts/hypr/moonlander.sh,
+# which keeps what is the shell's own -- the LED colour taken from the
+# wallpaper's palette, the layer switching that follows the focused window,
+# QWERTY for a game or a while, the held-Super panel, the overlay and the
+# setup -- and hands every verb here on. Everything here asks only the board,
+# kontroll, Keymapp and the udev rules, and reads nothing of the shell's: no
+# settings.json, no palette, no session. The reasoning moved with the code
+# (docs/MOONLANDER.md).
 #
-# Keymapp serves a gRPC API, and ZSA ship `kontroll` as a CLI over it. This
-# drives kontroll rather than speaking gRPC from bash. On Linux kontroll 1.0.1
-# and later reach Keymapp over a Unix socket -- $KEYMAPP_SOCKET, else
-# .keymapp/keymapp.sock in the configuration directory -- and only Windows
-# uses the TCP port 50051 JayOS's script once tested for, so on a current
-# Keymapp it said "API is disabled" with the API on. kontroll finds the socket
-# itself and says where it looked when it is not there, so this asks kontroll
-# rather than keeping a second copy of its rule.
+# TWO KONTROLLS. ZSA ship `kontroll` as the command line for their keyboards,
+# and this drives it rather than speaking to the board from bash. kontroll 1
+# is a client of Keymapp's gRPC API: on Linux 1.0.1 and later reach Keymapp
+# over a Unix socket -- $KEYMAPP_SOCKET, else .keymapp/keymapp.sock in the
+# configuration directory -- and only Windows uses the TCP port 50051 JayOS's
+# script once tested for, so on a current Keymapp it said "API is disabled"
+# with the API on. kontroll 2 opens the keyboard itself, over raw HID, and
+# needs no Keymapp. Both take every call made here in the same spelling:
+# `status --json`, `list`, `set-layer --index`, `set-rgb-all --color
+# '#rrggbb' --sustain 0`, `restore-rgb-leds`, `increase-brightness` and
+# `decrease-brightness --steps`, and 2 takes `--keyboard <index>` before any
+# of them. What differs is what each says, and what `connect` does, which 2
+# keeps only so old scripts run: it does nothing. So this asks
+# `kontroll --version` where the two differ, and nowhere else (direct). Each
+# call was read from kontroll's source at its tags 1.0.4 and v2.0.0, and is
+# held against a stand-in in tests/shell/test-cli.sh (docs/MOONLANDER.md,
+# *Two kontrolls*).
 #
-# Every kontroll call below is the 1.0.4 interface, run against a stand-in
-# Keymapp (docs/MOONLANDER.md): `status --json` (1.0.3 and later),
-# `set-layer --index`, `set-rgb-all --color '#rrggbb' --sustain`,
-# `connect --index` and `connect-any`, `increase-brightness`/
-# `decrease-brightness --steps`. There is no unset-layer and no absolute
-# brightness: the API has neither as a command. JayOS's script called
-# `set-layer 2`, `set-rgb-all r g b 0`, `unset-layer` and `set-brightness`,
-# which 1.0.x refuses as a usage error -- so its `layer`, `watch` and `theme`
-# changed nothing, and said nothing, since every call's output went to
-# /dev/null.
+# There is no unset-layer and no absolute brightness: neither has a command.
+# JayOS's script called `set-layer 2`, `set-rgb-all r g b 0`, `unset-layer`
+# and `set-brightness`, which kontroll refuses as a usage error -- so its
+# `layer`, `watch` and `theme` changed nothing, and said nothing, since every
+# call's output went to /dev/null.
 #
-# TWO THINGS MUST BE TRUE OR NOTHING WORKS
+# UNDER KONTROLL 1, TWO THINGS MUST BE TRUE OR NOTHING WORKS
 #   1. Keymapp is running.
 #   2. The API is started in its settings. It is OFF by default, and with it
 #      off every call fails with the socket missing rather than saying why.
 # `status` tells those two apart, and both from a Keymapp connected to no
-# keyboard, instead of reporting one failure.
+# keyboard, instead of reporting one failure. Under kontroll 2 neither is
+# needed to set anything, and `status` gives kontroll's own reason instead,
+# which is about the board. Keymapp's API is still what jayos-moonlander-osd
+# reads the layer from, under either, so `status` says whether it is there
+# (keymappApi).
+#
+# THE BOARD, WHERE THERE ARE TWO. `connect <index>` chooses one of `list`'s
+# boards, and the choice is kept by NAME, in $XDG_STATE_HOME/jayos-moonlander/
+# keyboard: an index is a place in a list that changes as boards come and go,
+# and a Keymapp started again connects to whichever board it likes. Every verb
+# that reaches the board finds that name in `list` first (aim) -- under
+# kontroll 2 as the `--keyboard` it opens, under 1 as the board Keymapp is
+# told to connect to where it is connected to another or to none -- and a
+# chosen board that is not plugged in is a failure rather than the other
+# board. With none chosen, the usual case of one board, nothing is asked
+# beyond each verb's own call. Two boards of one model share a name, and
+# kontroll 2 reaches only the first of those anyway.
 #
 # THE OTHER PROGRAM. jayos-keymapp-layers, this package's, is beside this
 # file in /usr/bin; QS_PKG_BIN_DIR or QS_PKG_BIN names another directory, in
@@ -64,24 +87,184 @@ set -uo pipefail
 VERSION_TEXT=1.0.0
 LAYERS="${QS_PKG_BIN_DIR:-${QS_PKG_BIN:-/usr/bin}}/jayos-keymapp-layers"
 
+# The chosen board's name (THE BOARD, WHERE THERE ARE TWO). A relative
+# XDG_STATE_HOME is ignored, as the XDG specification says it must be.
+STATE_HOME="${XDG_STATE_HOME:-}"
+[[ "$STATE_HOME" == /* ]] || STATE_HOME="$HOME/.local/state"
+CHOSEN="$STATE_HOME/jayos-moonlander/keyboard"
+
 have_kontroll() { command -v kontroll >/dev/null 2>&1; }
-# Every call but `status`'s, bounded as that one is: a Keymapp that accepts the
-# connection and never answers held the call for good, and JayOS runs `color`
-# from the wallpaper's background and `layer` from a keybinding, where a stuck
-# process is one nobody sees. Five seconds, `status`'s own bound.
-kontroll_do() { timeout 5 kontroll "$@"; }
+
+# The `--keyboard <index>` kontroll 2 is given for the chosen board, which aim
+# sets; empty under kontroll 1 and with no board chosen.
+TARGET=()
+
+# Every call bounded at five seconds: a Keymapp that accepts the connection
+# and never answers held a call for good, and kontroll 2 waits up to two
+# seconds for each answer from the board. JayOS runs `color` from the
+# wallpaper's background and `layer` from a keybinding, where a stuck process
+# is one nobody sees. Said when the time runs out, since timeout(1)'s 124 is
+# otherwise a failure with nothing on stderr.
+kontroll_do() {
+    local st
+    timeout 5 kontroll "${TARGET[@]}" "$@" </dev/null
+    st=$?
+    (( st == 124 )) && echo "kontroll did not answer within 5 seconds" >&2
+    return "$st"
+}
+
+# Whether kontroll is 2 or later, which opens the board itself, rather than
+# 1, a client of Keymapp's API. Asked once a run, of `kontroll --version`,
+# which prints clap's "Kontroll 1.0.4" or "Kontroll 2.0.0" without touching a
+# board or Keymapp; anything else is taken for 1, the interface every call
+# here was first written for. Called before a command substitution that needs
+# the answer, since a subshell keeps none of what it learns.
+KMAJOR=""
+direct() {
+    local line
+    if [[ -z "$KMAJOR" ]]; then
+        line=$(timeout 5 kontroll --version 2>/dev/null </dev/null | head -1)
+        KMAJOR="${line##* }"
+        KMAJOR="${KMAJOR%%.*}"
+        [[ "$KMAJOR" =~ ^[0-9]{1,3}$ ]] || KMAJOR=1
+    fi
+    (( 10#$KMAJOR >= 2 ))
+}
+
 # Only for which reason `status` gives. The process NAME, not `pgrep -f`:
 # that matched any command line mentioning keymapp -- an editor, a grep,
 # jayos-keymapp-layers -- and so said "did not answer" over a Keymapp that was
 # not running at all.
 keymapp_running() { pgrep -xi keymapp >/dev/null 2>&1; }
 
+# Keymapp's API socket, by kontroll 1's rule, which jayos-moonlander-osd
+# follows too (its keymapp_socket): $KEYMAPP_SOCKET, else
+# .keymapp/keymapp.sock under an absolute XDG_CONFIG_HOME, else under
+# ~/.config. Keymapp makes it when its API is started.
+keymapp_socket() {
+    local config="${XDG_CONFIG_HOME:-}"
+    if [[ -n "${KEYMAPP_SOCKET:-}" ]]; then
+        printf '%s\n' "$KEYMAPP_SOCKET"
+        return
+    fi
+    [[ "$config" == /* ]] || config="$HOME/.config"
+    printf '%s\n' "$config/.keymapp/keymapp.sock"
+}
+
 # A layer as kontroll takes it: a run of digits. kontroll's own parser would
 # read `--stdin` or `-1` as a flag.
 is_layer() { [[ "$1" =~ ^[0-9]+$ ]]; }
 
+# `kontroll list`, as JSON: [{"index":0,"name":"Moonlander MK1","connected":true}].
+# kontroll 1 prints Keymapp's list, "0: Moonlander MK1 (connected)" for the
+# board Keymapp is connected to and the name and a space for any other;
+# kontroll 2 prints "0: Moonlander MK1 (USB)", or "(Bluetooth, not bonded)",
+# and fails, saying so, where it finds none, which is an empty list here.
+# `connected` is the board the verbs here reach: under kontroll 1 the one
+# Keymapp is connected to; under 2, which keeps no connection, the chosen
+# board where one was chosen, else the first listed, which kontroll 2 opens
+# when it is named none.
+#
+# Prints the array and returns 0, or prints the reason and returns 1: it runs
+# in a command substitution, where stderr would be lost to the caller.
+V2_LINE='^([0-9]+): (.*) \((USB|Bluetooth)(, [^)]*)?\)$'
+V1_CONNECTED='^([0-9]+): (.*) \(connected\)$'
+V1_LINE='^([0-9]+): (.*[^ ]) *$'
+boards() {
+    local out st line chosen="" two=false
+    command -v jq >/dev/null 2>&1 || { echo "jq is required to read kontroll list"; return 1; }
+    direct && two=true
+    out=$(timeout 5 kontroll list 2>&1 </dev/null)
+    st=$?
+    if (( st == 124 )); then
+        echo "kontroll did not answer within 5 seconds"
+        return 1
+    fi
+    if (( st != 0 )); then
+        if [[ "$two" == true ]] && grep -q '^No ZSA keyboard found' <<< "$out"; then
+            echo '[]'
+            return 0
+        fi
+        head -1 <<< "${out:-kontroll list failed and said nothing}"
+        return 1
+    fi
+    [[ -s "$CHOSEN" ]] && chosen=$(head -1 "$CHOSEN")
+    while IFS= read -r line; do
+        if [[ "$line" =~ $V2_LINE ]]; then
+            jq -cn --argjson i "$((10#${BASH_REMATCH[1]}))" --arg n "${BASH_REMATCH[2]}" '{index:$i,name:$n,connected:false}'
+        elif [[ "$line" =~ $V1_CONNECTED ]]; then
+            jq -cn --argjson i "$((10#${BASH_REMATCH[1]}))" --arg n "${BASH_REMATCH[2]}" '{index:$i,name:$n,connected:true}'
+        elif [[ "$line" =~ $V1_LINE ]]; then
+            jq -cn --argjson i "$((10#${BASH_REMATCH[1]}))" --arg n "${BASH_REMATCH[2]}" '{index:$i,name:$n,connected:false}'
+        fi
+    done <<< "$out" | jq -cs --argjson two "$two" --arg chosen "$chosen" '
+        if $two then
+            (if $chosen == "" then 0 else (map(.name) | index($chosen)) end) as $at
+            | [to_entries[] | .value + {connected: (.key == $at)}]
+        else . end'
+}
+
+# aim: the chosen board, where one was chosen, as the next kontroll call
+# reaches it (THE BOARD, WHERE THERE ARE TWO). Under kontroll 2 its index is
+# the `--keyboard` every call takes; under 1 Keymapp is told to connect to it
+# where it is connected to another board or to none -- Keymapp started again,
+# or the boards come back in another order. Returns 1 with the reason in WHY:
+# the verb would otherwise reach the other board, or none.
+WHY=""
+aim() {
+    local want list at
+    [[ -s "$CHOSEN" ]] || return 0
+    want=$(head -1 "$CHOSEN")
+    direct
+    if ! list=$(boards); then
+        WHY="$list"
+        return 1
+    fi
+    at=$(jq -r --arg n "$want" 'map(select(.name == $n)) | first | .index // empty' <<< "$list")
+    if [[ -z "$at" ]]; then
+        WHY="$want, the keyboard chosen with connect, is not plugged in"
+        return 1
+    fi
+    if direct; then
+        TARGET=(--keyboard "$at")
+    elif ! jq -e --arg n "$want" 'any(.[]; .name == $n and .connected)' >/dev/null <<< "$list"; then
+        if ! WHY=$(kontroll_do connect --index "$at" 2>&1 >/dev/null); then
+            WHY="Keymapp would not connect to $want: ${WHY:-it said nothing}"
+            return 1
+        fi
+    fi
+    return 0
+}
+aim_or_fail() { aim || { echo "$WHY" >&2; exit 1; }; }
+
+# Why `status` has no answer, in this command's words, from kontroll's.
+why_not() {
+    local out="$1" why
+    why=$(head -1 <<< "$out")
+    if grep -q -- "unexpected argument '--json'" <<< "$out"; then
+        echo "kontroll is older than 1.0.3, which added status --json: update it"
+    elif direct; then
+        # kontroll 2's own sentences, which say what is wrong with the board
+        # rather than with Keymapp: its src/error.rs at v2.0.0.
+        case "$why" in
+            "No ZSA keyboard found"*)
+                echo "kontroll finds no ZSA keyboard" ;;
+            "No permission to open the keyboard"*)
+                echo "kontroll may not open the keyboard: no udev rule opens it to you" ;;
+            "kontroll did not answer"*)
+                echo "$why" ;;
+            *)
+                echo "kontroll could not reach the keyboard: ${why:-it said nothing}" ;;
+        esac
+    elif ! keymapp_running; then
+        echo "Keymapp is not running"
+    else
+        echo "Keymapp's API did not answer: start it in Keymapp's settings${why:+ ($why)}"
+    fi
+}
+
 usage() {
-    echo "usage: $(basename "$0") status|layer-names|layer <n>|unset-layer|brightness up|down [steps]|color <#rrggbb>|connect [index]|disconnect|access|version" >&2
+    echo "usage: $(basename "$0") status|layer-names|list|layer <n>|unset-layer|brightness up|down [steps]|color <#rrggbb>|color restore|connect [index]|disconnect|access|version" >&2
     exit 1
 }
 
@@ -118,57 +301,95 @@ case "${1:-status}" in
             printf '{"available":false,"reason":"jq is required to read kontroll status"}\n'
             exit 0
         fi
-
-        # kontroll's answer, or its reason for having none. Bounded, because
-        # a Keymapp that accepts the connection and never answers would hold
-        # the doctor with it.
-        if ! out=$(timeout 5 kontroll status --json 2>&1) \
-                || ! jq -e 'type == "object"' >/dev/null 2>&1 <<< "$out"; then
-            why=$(head -1 <<< "$out")
-            if grep -q -- "unexpected argument '--json'" <<< "$out"; then
-                reason="kontroll is older than 1.0.3, which added status --json — update it"
-            elif ! keymapp_running; then
-                reason="Keymapp is not running"
-            else
-                reason="Keymapp's API did not answer — start it in Keymapp's settings${why:+ ($why)}"
-            fi
-            jq -cn --arg r "$reason" '{available:false,reason:$r}'
+        if ! aim; then
+            jq -cn --arg r "$WHY" '{available:false,reason:$r}'
             exit 0
         fi
 
+        # kontroll's answer, or its reason for having none: an object, which
+        # both kontrolls print over several lines.
+        if ! out=$(kontroll_do status --json 2>&1) \
+                || ! jq -e 'type == "object"' >/dev/null 2>&1 <<< "$out"; then
+            jq -cn --arg r "$(why_not "$out")" '{available:false,reason:$r}'
+            exit 0
+        fi
+
+        # Only kontroll 1 says this: 2 fails where it finds no keyboard.
         if jq -e '.keyboard == null' >/dev/null 2>&1 <<< "$out"; then
-            jq -cn '{available:false,reason:"Keymapp is connected to no keyboard — plug it in, or connect it in Keymapp"}'
+            jq -cn '{available:false,reason:"Keymapp is connected to no keyboard: plug it in, or connect it in Keymapp"}'
             exit 0
         fi
 
         name=$(jq -r '.keyboard.friendly_name // "" | tostring' <<< "$out")
-        cur_layer=$(jq -r '.keyboard.current_layer // 0 | tostring' <<< "$out")
-        is_layer "$cur_layer" || cur_layer=0
+        # The layer where the board said one. kontroll 2 says null for a board
+        # that did not, which is no layer, and is said as null -- not as layer
+        # 0, which JayOS's layer switching would take for one it can go back
+        # to. Anything else that is not a number reads 0, as it always has.
+        cur_layer=$(jq -r '.keyboard.current_layer | if . == null then "" else tostring end' <<< "$out")
+        layer_json=null
+        layer_name=""
+        if [[ -n "$cur_layer" ]]; then
+            is_layer "$cur_layer" || cur_layer=0
+            layer_json=$((10#$cur_layer))
+            # The layer NAME as well as the number, from Keymapp's own
+            # database: kontroll reports a number, so everything downstream
+            # said "layer 3" where the keyboard's own software says "Symbols".
+            # `name` prints the one name on one line, and "" rather than the
+            # number when there is none. `</dev/null` because the helper reads
+            # an envelope on stdin when asked to, and nothing here has
+            # anything to say on it.
+            layer_name=$("$LAYERS" name "$layer_json" 2>/dev/null </dev/null)
+            # "Layer" alone is Oryx's title for a layer nobody named, and is
+            # no name: jayos-moonlander-osd says such a layer as its number,
+            # and JayOS's held-Super panel as "Layer 2", for the reason above.
+            [[ "${layer_name,,}" == "layer" ]] && layer_name=""
+        fi
 
-        # The layer NAME as well as the number, from Keymapp's own database:
-        # kontroll reports a number, so everything downstream said "layer 3"
-        # where the keyboard's own software says "Symbols". `name` prints the
-        # one name on one line, and "" rather than the number when there is
-        # none. `</dev/null` because the helper reads an envelope on stdin
-        # when asked to, and nothing here has anything to say on it.
-        layer_name=$("$LAYERS" name "$cur_layer" 2>/dev/null </dev/null)
-        # "Layer" alone is Oryx's title for a layer nobody named, and is no
-        # name: jayos-moonlander-osd says such a layer as its number, and
-        # JayOS's held-Super panel as "Layer 2", for the reason above.
-        [[ "${layer_name,,}" == "layer" ]] && layer_name=""
+        # keymappApi: whether Keymapp's API is there, which
+        # jayos-moonlander-osd reads the layer from. kontroll 1 has just been
+        # answered by it, which its keymapp_version says; kontroll 2 asked the
+        # board itself, so here it is whether the API's socket is there.
+        if jq -e 'has("keymapp_version")' >/dev/null 2>&1 <<< "$out" || [[ -S "$(keymapp_socket)" ]]; then
+            api=true
+        else
+            api=false
+        fi
 
         # jq builds the answer, so the keyboard's product string and a layer
         # name flashed into its firmware -- neither a value this package chose
         # -- are escaped whole. sed escaped `"` and `\` and dropped newlines,
         # and a tab or any other byte below 0x20 went into the JSON raw.
-        jq -cn --arg k "${name:-unknown}" --argjson l "$cur_layer" --arg n "$layer_name" \
-            '{available:true,connected:true,keyboard:$k,layer:$l,layerName:$n}'
+        jq -cn --arg k "${name:-unknown}" --argjson l "$layer_json" --arg n "$layer_name" --argjson a "$api" \
+            '{available:true,connected:true,keyboard:$k,layer:$l,layerName:$n,keymappApi:$a}'
+        ;;
+
+    list)
+        # Every ZSA keyboard kontroll sees, as JSON (boards). The answer in
+        # full either way: [] and 1, with the reason on stderr, where kontroll
+        # could not be asked -- under kontroll 1, Keymapp not running or its
+        # API off -- and [] and 0 where it was and sees none. JayOS's setup
+        # reads it to name the board and, where there are two, to offer the
+        # choice `connect` makes.
+        if ! have_kontroll; then
+            echo "kontroll is not installed" >&2
+            echo '[]'
+            exit 1
+        fi
+        direct
+        if list=$(boards); then
+            printf '%s\n' "$list"
+            exit 0
+        fi
+        printf '%s\n' "$list" >&2
+        echo '[]'
+        exit 1
         ;;
 
     layer)
         have_kontroll || { echo "kontroll is not installed" >&2; exit 1; }
         n="${2:-0}"
         is_layer "$n" || { echo "layer must be a number" >&2; exit 1; }
+        aim_or_fail
         kontroll_do set-layer --index "$n" >/dev/null || exit 1
         ;;
 
@@ -176,12 +397,13 @@ case "${1:-status}" in
         # The API has an UnsetLayer call and kontroll no command for it, so
         # the way back is a set to layer 0, the base layer.
         have_kontroll || { echo "kontroll is not installed" >&2; exit 1; }
+        aim_or_fail
         kontroll_do set-layer --index 0 >/dev/null || exit 1
         ;;
 
     brightness)
-        # Steps, because that is all the API offers: increase or decrease by
-        # one step, kontroll repeating it --steps times, 1 to 255.
+        # Steps, because that is all either kontroll offers: increase or
+        # decrease by one step, kontroll repeating it --steps times, 1 to 255.
         have_kontroll || { echo "kontroll is not installed" >&2; exit 1; }
         # Base 10 whatever it starts with: `08` is eight steps, where bash
         # arithmetic would refuse it as an octal number.
@@ -190,51 +412,93 @@ case "${1:-status}" in
             echo "steps must be 1 to 255" >&2; exit 1; }
         steps=$((10#$steps))
         case "${2:-}" in
-            up)   kontroll_do increase-brightness --steps "$steps" >/dev/null || exit 1 ;;
-            down) kontroll_do decrease-brightness --steps "$steps" >/dev/null || exit 1 ;;
+            up)   verb=increase-brightness ;;
+            down) verb=decrease-brightness ;;
             *)    echo "usage: $(basename "$0") brightness up|down [steps]" >&2; exit 1 ;;
         esac
+        aim_or_fail
+        kontroll_do "$verb" --steps "$steps" >/dev/null || exit 1
         ;;
 
     color)
+        have_kontroll || { echo "kontroll is not installed" >&2; exit 1; }
+        if [[ "${2:-}" == restore ]]; then
+            # The layout's own colours back, as the board shows them when
+            # nothing holds a colour on it: what JayOS asks for when the
+            # shell stops colouring the board. `restore-rgb-leds` in both
+            # kontrolls, read from each one's source: 1 asks Keymapp for every
+            # LED black with a sustain of 1, after which Keymapp hands the
+            # lighting back to the layout; 2 sends the firmware's own "RGB
+            # control off". Nothing printed: there is no colour to say.
+            aim_or_fail
+            kontroll_do restore-rgb-leds >/dev/null || exit 1
+            exit 0
+        fi
         # Every LED one colour, held: sustain 0 means "until something else
         # changes it", which is what a theme wants; a non-zero value would
-        # fade back after a moment. The colour is the caller's to choose --
-        # JayOS takes it from the wallpaper's palette -- and only its shape is
-        # this verb's: six hexadecimal digits, with or without the #, so
-        # nothing else reaches kontroll's parser.
-        have_kontroll || { echo "kontroll is not installed" >&2; exit 1; }
+        # fade back after a moment, and kontroll 2 would wait it out before
+        # exiting. The colour is the caller's to choose -- JayOS takes it from
+        # the wallpaper's palette -- and only its shape is this verb's: six
+        # hexadecimal digits, with or without the #, so nothing else reaches
+        # kontroll's parser.
         hex="${2:-}"
         hex="${hex#\#}"
-        [[ "$hex" =~ ^[0-9a-fA-F]{6}$ ]] || { echo "not a colour: ${2:-nothing} (#rrggbb)" >&2; exit 1; }
+        [[ "$hex" =~ ^[0-9a-fA-F]{6}$ ]] || { echo "not a colour: ${2:-nothing} (#rrggbb, or restore)" >&2; exit 1; }
+        aim_or_fail
         kontroll_do set-rgb-all --color "#$hex" --sustain 0 >/dev/null || exit 1
         printf '#%s\n' "$hex"
         ;;
 
     connect)
+        # The board the verbs reach (THE BOARD, WHERE THERE ARE TWO). With an
+        # index from `list`, that board, kept by its name: under kontroll 1
+        # Keymapp is connected to it as well, and under 2 the name is all
+        # there is to keep. With none, whichever board: kontroll 1's
+        # connect-any, and kontroll 2's first board found, and the choice
+        # forgotten. Prints the chosen board's name.
         have_kontroll || { echo "kontroll is not installed" >&2; exit 1; }
-        if [[ -n "${2:-}" ]]; then
-            [[ "$2" =~ ^[0-9]+$ ]] || { echo "index must be a number (kontroll list)" >&2; exit 1; }
-            kontroll_do connect --index "$2" >/dev/null || exit 1
-        else
-            kontroll_do connect-any >/dev/null || exit 1
+        if [[ -z "${2:-}" ]]; then
+            if ! direct; then
+                kontroll_do connect-any >/dev/null || exit 1
+            fi
+            rm -f -- "${CHOSEN:?}"
+            exit 0
         fi
+        [[ "$2" =~ ^[0-9]{1,4}$ ]] || { echo "index must be a number (jayos-moonlander list)" >&2; exit 1; }
+        command -v jq >/dev/null 2>&1 || { echo "jq is required to read kontroll list" >&2; exit 1; }
+        direct
+        list=$(boards) || { echo "$list" >&2; exit 1; }
+        name=$(jq -r --argjson i "$((10#$2))" 'map(select(.index == $i)) | first | .name // empty' <<< "$list")
+        [[ -n "$name" ]] || { echo "there is no keyboard $2 (jayos-moonlander list)" >&2; exit 1; }
+        if ! direct; then
+            kontroll_do connect --index "$((10#$2))" >/dev/null || exit 1
+        fi
+        mkdir -p "${CHOSEN%/*}" && printf '%s\n' "$name" > "$CHOSEN" \
+            || { echo "could not keep the choice in $CHOSEN" >&2; exit 1; }
+        printf '%s\n' "$name"
         ;;
 
     disconnect)
+        # No board chosen any more, or the next verb's aim would connect it
+        # again; and under kontroll 1 Keymapp's connection ended. kontroll 2
+        # keeps no connection to end: it opens the board for each call.
         have_kontroll || { echo "kontroll is not installed" >&2; exit 1; }
-        kontroll_do disconnect >/dev/null || exit 1
+        rm -f -- "${CHOSEN:?}"
+        if ! direct; then
+            kontroll_do disconnect >/dev/null || exit 1
+        fi
         ;;
 
     access)
         # Whether a udev rule lets the person running this open a ZSA keyboard,
-        # which Keymapp has to do to read its layer, light it or flash it --
-        # and so kontroll, the layer popups and JayOS's held-Super panel with
-        # it. One line, the word before the colon the verdict: `n/a` with no
-        # ZSA keyboard on the bus and no Keymapp installed, `ok` and exit 0
-        # when a rule opens it, `no` and exit 1 when none does, with the
-        # reason. JayOS's doctor, its Keymapp install and its Moonlander setup
-        # ask here, so the three cannot disagree.
+        # which Keymapp has to do to read its layer, light it or flash it, and
+        # kontroll 2 to do anything at all -- and so the layer popups and
+        # JayOS's held-Super panel with them. One line, the word before the
+        # colon the verdict: `n/a` with no ZSA keyboard on the bus and no
+        # Keymapp installed, `ok` and exit 0 when a rule opens it, `no` and
+        # exit 1 when none does, with the reason. JayOS's doctor, its Keymapp
+        # install and its Moonlander setup ask here, so the three cannot
+        # disagree.
         #
         # This package installs one such rule, 70-zsa-uaccess.rules, into
         # /usr/lib/udev/rules.d (share/udev/ says why that one), so on a

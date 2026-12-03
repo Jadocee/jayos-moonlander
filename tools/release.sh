@@ -5,8 +5,8 @@
 #   tools/release.sh            dry run: the version, the commit, and every refusal
 #   tools/release.sh --apply    the signed tag vVERSION, made, checked and pushed
 #
-# Run by the owner, in their checkout, on an up-to-date main, after VERSION
-# says the version to release. docs/RELEASES.md is the account.
+# Run in a clone that holds the release key, on an up-to-date main, after
+# VERSION says the version to release. docs/RELEASES.md is the account.
 #
 # Exit status: 0 tagged, or would tag; 1 refused, with the reason; 2 could
 # not run -- a bad flag, no checkout, an origin that did not answer.
@@ -16,9 +16,7 @@
 # names -- and JayOS's suites hold its moonlander.sh, its Moonlander setup and
 # its doctor to that release's contract/, udev rule and install file, vendored
 # by its `tools/package-release.sh jayos-moonlander`. The code came here from
-# JayOS on 2026-11-12, by the owner's call "Move all zsa moonlander keyboard
-# related stuff out of JayOS and into jayos-moonlander; add releases to
-# jayos-moonlander", and is released from the first: a recipe that built
+# JayOS on 2026-11-12, and is released from the first: a recipe that built
 # whatever main held at the moment of the build would let two machines a day
 # apart hold two packages under one version, which is why jayos-audio's,
 # jayos-bluetooth's and jayos-sony-xm5's recipes build releases too.
@@ -28,9 +26,10 @@
 # the remote-tracking refs `git fetch` updates, which it needs to know the
 # releases that exist rather than the ones this clone has seen.
 #
-# THE OWNER SIGNS, HERE. The release workflow (.github/workflows/release.yml)
-# holds no key: a workflow that could tag would be one that could sign as the
-# owner. It checks what it is handed and publishes the release's page.
+# THE TAG IS SIGNED HERE. The release workflow (.github/workflows/release.yml)
+# holds no key: a workflow that could tag would be one that could sign with
+# the release key. It checks what it is handed and publishes the release's
+# page.
 #
 # WHAT IT REFUSES, each before anything is tagged:
 #
@@ -156,7 +155,7 @@ git show refs/remotes/origin/main:.github/allowed_signers >"$SIGNERS" 2>/dev/nul
 [[ -n "$(release_signers_keys "$SIGNERS")" ]] \
     || refuse ".github/allowed_signers on origin/main holds no key yet" \
         "every release is refused until the public half of your signing key is in it" \
-        "(docs/RELEASES.md, \"The owner's steps\")"
+        "(docs/RELEASES.md, \"Before the first release\")"
 
 # ── the check, over the commit ───────────────────────────────────────────────
 WORKTREE=$(mktemp -d "${TMPDIR:-/tmp}/jayos-moonlander-release-tree.XXXXXX") || cannot "no temporary directory"
