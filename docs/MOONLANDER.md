@@ -151,10 +151,17 @@ Moonlander, no Keymapp, no kontroll and no udev, all of it through
   unit tests, all passing; `cargo clippy --all-targets -- -D warnings`, whose
   incompatible_msrv holds the code to the `rust-version` Cargo.toml states;
   and rustfmt.
-- `tests/shell/test-cli.sh`, 94 assertions: every verb against a stand-in
+- `tests/shell/test-cli.sh`, 96 assertions: every verb against a stand-in
   kontroll that records what it is asked and refuses what kontroll refuses,
   once as 1.0.4 and once as 2.0.0, and `access` over rules written there in
-  the shapes zsa-udev's take.
+  the shapes zsa-udev's take. Every case runs under a PATH of the machine's
+  own commands without kontroll and keymapp, so the suite answers the same
+  where both are installed: run on 2026-12-04 with a kontroll and a Keymapp
+  that record every call put into `/usr/bin` through an overlay, as root and
+  as an unprivileged user, it passed whole and the machine's kontroll was
+  asked nothing, where the suite before failed three cases there, which is
+  what refused the first release, and ran that kontroll's `status --json`,
+  `set-layer --index 2` and `list`.
 - `tests/shell/test-layers.sh`, 13: the built `jayos-keymapp-layers` over a
   database python3's sqlite3 writes in the schema third-party readers of
   Keymapp's show, and `jayos-moonlander status` through it.
@@ -185,6 +192,11 @@ Moonlander, no Keymapp, no kontroll and no udev, all of it through
   not said; `list` unbounded; kontroll 2 sent `connect`; `disconnect`
   keeping the board; and kontroll 2's sentence for a board no rule opens not
   read.
+- Eight more on 2026-12-04, over the suite's PATH, and each failed it: a case
+  for no kontroll, `list`'s and `status`'s, put back under `/usr/bin`; the
+  stand-in kontroll's calls, `access`'s default and the Keymapp case each run
+  under the machine's directories; and, with the overlay's stand-ins in
+  `/usr/bin`, kontroll, keymapp, or both kept in the PATH built.
 
 READ, not run: a real Keymapp database, Keymapp's API, kontroll itself (1's
 interface was run once against a stand-in Keymapp in JayOS's history, and

@@ -26,6 +26,16 @@
 # JAYOS_MOONLANDER_CLI names the command to run, src/jayos-moonlander unless
 # set; the layer names come from a stand-in jayos-keymapp-layers either way,
 # since tests/shell/test-layers.sh runs the real one.
+#
+# EVERY CASE RUNS UNDER A PATH BUILT HERE, never the machine's /usr/bin. The
+# cases that say kontroll or Keymapp is missing ran under PATH=/usr/bin:/bin,
+# so they held only where neither is installed: where the Moonlander is set
+# up, as on the machine that cuts a release, three fail, tools/release.sh
+# refuses, and the command runs that machine's kontroll -- status, set-layer
+# --index 2 and list -- which kontroll 2 sends to the board itself. $SYSBIN
+# is the machine's own commands without those two, so a case answers the
+# same in a container and beside a keyboard, and none reaches a real
+# kontroll.
 
 set -uo pipefail
 
@@ -70,6 +80,21 @@ step "jayos-moonlander asks kontroll 1.0.4 what it takes"
 # real machine. KFAIL makes every other call fail as a Keymapp that does not
 # answer would, and KHANG makes it, and `list`, hang.
 FAKE="$WORK/fake"; mkdir -p "$FAKE" "$WORK/home"
+
+# The machine's commands, a link each, from /usr/bin and then /bin, with
+# kontroll and keymapp, the two names the command looks up, left out. One ln
+# for all of them, since a process a link would cost seconds over the
+# thousands of names an Arch /usr/bin holds; it makes no link over one it has
+# made, so of a name in both the first stays, as PATH would find it, and the
+# refusal it prints for the other, every name where /bin is /usr/bin, is no
+# fault.
+SYSBIN="$WORK/sysbin"; mkdir -p "$SYSBIN"
+LINKS=()
+for f in /usr/bin/* /bin/*; do
+    case "${f##*/}" in kontroll | keymapp) continue ;; esac
+    LINKS+=("$f")
+done
+(( ${#LINKS[@]} )) && ln -s -t "$SYSBIN" -- "${LINKS[@]}" 2>/dev/null
 KLOG="$WORK/kontroll.log"
 VLOG="$WORK/kontroll-version.log"
 KANSWER="$WORK/kontroll-answer"
@@ -125,14 +150,23 @@ case "$2" in 0) echo Base ;; 1) echo Symbols ;; 2) printf 'Tab\there "q" back\\\
 STUB
 chmod +x "$FAKE"/*
 
+check "the PATH every case runs under has bash and jq, and no kontroll or Keymapp of the machine's" \
+    "bash jq" \
+    "$(env -i PATH="$SYSBIN" bash -c 'for c in bash jq kontroll keymapp; do command -v "$c" >/dev/null && printf "%s\n" "$c"; done' | paste -sd' ')"
+check "and no case runs under the machine's own /usr/bin or /bin" "" \
+    "$(grep -nE 'PATH="([^"]*[:-])?(/usr)?/bin[:"}]' <<< "$(strip_sh "${BASH_SOURCE[0]}")")"
+
 KVERSION=""
 ml() { # ml <verb...> -> stdout, with $? the command's
-    env -i HOME="$WORK/home" PATH="$FAKE:/usr/bin:/bin" QS_PKG_BIN_DIR="$FAKE" \
+    env -i HOME="$WORK/home" PATH="$FAKE:$SYSBIN" QS_PKG_BIN_DIR="$FAKE" \
         ${NO_KEYMAPP:+NO_KEYMAPP=1} ${KFAIL:+KFAIL=1} ${KHANG:+KHANG=1} ${KVERSION:+KVERSION=$KVERSION} \
         bash "$CLI" "$@" 2>/dev/null
 }
 ml_err() { # ml_err <verb...> -> stderr alone, with $? the command's
-    env -i HOME="$WORK/home" PATH="$FAKE:/usr/bin:/bin" QS_PKG_BIN_DIR="$FAKE" \
+    # stderr alone, on purpose: 2>&1 first sends it where stdout goes, and
+    # stdout is then sent away.
+    # shellcheck disable=SC2069
+    env -i HOME="$WORK/home" PATH="$FAKE:$SYSBIN" QS_PKG_BIN_DIR="$FAKE" \
         ${NO_KEYMAPP:+NO_KEYMAPP=1} ${KFAIL:+KFAIL=1} ${KHANG:+KHANG=1} ${KVERSION:+KVERSION=$KVERSION} \
         bash "$CLI" "$@" 2>&1 >/dev/null
 }
@@ -187,9 +221,9 @@ printf 'Keymapp version: 1.3.4' > "$KANSWER"
 OUT=$(ml status); calls >/dev/null
 check "an answer that is not JSON is no answer, not a keyboard" "false" "$(jq -r .available <<< "$OUT")"
 
-OUT=$(env -i HOME="$WORK/home" PATH="/usr/bin:/bin" bash "$CLI" status 2>/dev/null)
+OUT=$(env -i HOME="$WORK/home" PATH="$SYSBIN" bash "$CLI" status 2>/dev/null)
 check "no kontroll: says so" '{"available":false,"reason":"kontroll not installed"}' "$OUT"
-OUT=$(env -i HOME="$WORK/home" PATH="/usr/bin:/bin" bash "$CLI" layer 2 2>&1); ST=$?
+OUT=$(env -i HOME="$WORK/home" PATH="$SYSBIN" bash "$CLI" layer 2 2>&1); ST=$?
 check "and a verb that sets something fails, saying why" "1|kontroll is not installed" "$ST|$OUT"
 
 ml layer 3 >/dev/null; check "layer 3: set-layer --index 3" "set-layer --index 3" "$(calls)"
@@ -222,7 +256,7 @@ has   "and kontroll's reason on stderr" "$ERR" '^Keymapp socket not found at /s/
 : > "$KLIST"
 OUT=$(ml list); ST=$?; calls >/dev/null
 check "a Keymapp that sees no keyboard: [] and 0" "[]|0" "$OUT|$ST"
-OUT=$(env -i HOME="$WORK/home" PATH="/usr/bin:/bin" bash "$CLI" list 2>/dev/null); ST=$?
+OUT=$(env -i HOME="$WORK/home" PATH="$SYSBIN" bash "$CLI" list 2>/dev/null); ST=$?
 check "no kontroll: [] and 1" "[]|1" "$OUT|$ST"
 
 printf '0: Moonlander MK1 (connected)\n1: Voyager \n' > "$KLIST"
@@ -370,7 +404,7 @@ KVERSION=""
 # The layer names: through the package's own jayos-keymapp-layers, found
 # where the package puts it, and the envelope even where it is missing.
 check "layer-names: the helper's envelope" '{"names":["Base","Symbols","Media"],"error":""}' "$(ml layer-names)"
-OUT=$(env -i HOME="$WORK/home" PATH="$FAKE:/usr/bin:/bin" QS_PKG_BIN_DIR="$WORK/nowhere" bash "$CLI" layer-names 2>/dev/null); ST=$?
+OUT=$(env -i HOME="$WORK/home" PATH="$FAKE:$SYSBIN" QS_PKG_BIN_DIR="$WORK/nowhere" bash "$CLI" layer-names 2>/dev/null); ST=$?
 check "and with the helper missing, the same envelope saying so, and 0" \
     '{"names":[],"error":"jayos-keymapp-layers is not installed"}|0' "$OUT|$ST"
 
@@ -383,7 +417,7 @@ step "access says what the udev rules grant, not only that one names 3297"
 # written here, in the shapes those take: no file of zsa-udev's is copied.
 UD="$WORK/udev"; mkdir -p "$UD/etc" "$UD/lib" "$WORK/zsabus/sys/bus/usb/devices"
 access() {
-    env -i HOME="$WORK/home" PATH="${ACCESS_PATH:-/usr/bin:/bin}" \
+    env -i HOME="$WORK/home" PATH="${ACCESS_PATH:-$SYSBIN}" \
         ZSA_UDEV_DIRS="$UD/etc $UD/lib" QS_USB_ROOT="$WORK/zsabus" bash "$CLI" access 2>&1
     echo "[$?]"
 }
@@ -391,7 +425,7 @@ check "no ZSA keyboard and no Keymapp: n/a, and nothing read" \
     "n/a: no ZSA keyboard is plugged in, and Keymapp is not installed|[0]" "$(access | paste -sd'|')"
 mkdir -p "$FAKE/km"; printf '#!/usr/bin/env bash\n' > "$FAKE/km/keymapp"; chmod +x "$FAKE/km/keymapp"
 check "Keymapp installed, and no rule: no, and why" "no: no udev rule names ZSA's vendor id, 3297|[1]" \
-    "$(ACCESS_PATH="$FAKE/km:/usr/bin:/bin" access | paste -sd'|')"
+    "$(ACCESS_PATH="$FAKE/km:$SYSBIN" access | paste -sd'|')"
 mkdir -p "$WORK/zsabus/sys/bus/usb/devices/1-4"; echo 3297 > "$WORK/zsabus/sys/bus/usb/devices/1-4/idVendor"
 NOGROUP="zsa-suite-nogroup-$$"
 printf 'SUBSYSTEM=="usb", ATTR{idVendor}=="3297", GROUP="%s"\n' "$NOGROUP" > "$UD/lib/50-oryx.rules"
