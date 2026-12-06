@@ -222,16 +222,17 @@ through `tools/check.sh`, which exits 0:
   stand-in kontroll's calls, `access`'s default and the Keymapp case each run
   under the machine's directories; and, with the overlay's stand-ins in
   `/usr/bin`, kontroll, keymapp, or both kept in the PATH built.
-- Fourteen more on 2026-12-06, over the bounds above and the release
-  workflow, each restored byte for byte and each failing its test: a board's
-  name keeping its control characters, and its length unbounded; the reply's
-  bound taken away; the note's link followed, its FIFO waited on, and its
-  read unbounded; the temporary made through a link, a stale one not
-  removed, and one left at the default mode; a popup started in the
-  daemon's own group, which only `tests/shell/test-osd.sh`'s new case
-  failed; and in the workflow, the check given a write token, the publish
-  not waiting for the check, the two put back into one job that writes, and
-  an action pinned by tag.
+- Fifteen more on 2026-12-06, over the bounds above, the release workflow
+  and the packaging suite, each restored byte for byte and each failing its
+  test: a board's name keeping its control characters, and its length
+  unbounded; the reply's bound taken away; the note's link followed, its
+  FIFO waited on, and its read unbounded; the temporary made through a link,
+  a stale one not removed, and one left at the default mode; a popup started
+  in the daemon's own group, which only `tests/shell/test-osd.sh`'s new case
+  failed; in the workflow, the check given a write token, the publish not
+  waiting for the check, the two put back into one job that writes, and an
+  action pinned by tag; and the packaging suite's stand-in binary, which it
+  builds now, built to link libselinux, as Ubuntu 26.04's `env` does.
 
 READ, not run: a real Keymapp database, Keymapp's API, kontroll itself (1's
 interface was run once against a stand-in Keymapp in JayOS's history, and
