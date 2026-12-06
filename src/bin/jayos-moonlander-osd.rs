@@ -967,16 +967,12 @@ impl Osd {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // SAFETY: setsid is async-signal-safe and touches nothing outside the
-        // child, the whole of what is allowed between fork and exec. A new
-        // session, for the reason jayos-lock-osd gives: a signal aimed at this
-        // daemon's group should not take a popup off the screen halfway.
-        unsafe {
-            command.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
+        // A process group of its own, for the reason jayos-lock-osd gives: a
+        // signal aimed at this daemon's group should not take a popup off the
+        // screen halfway. The group is all such a signal reaches, so this
+        // asks for no new session: setsid needed an unsafe pre_exec hook, and
+        // a hook kept std from starting each popup through posix_spawn.
+        command.process_group(0);
         match command.spawn() {
             Ok(child) => self.children.push(child),
             Err(e) => eprintln!("jayos-moonlander-osd: could not run {}: {e}", script.display()),
