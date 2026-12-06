@@ -17,7 +17,10 @@
 //! jayos's Paths.qml and paths.sh put them, so the copy keeps jayos's
 //! resolution order exactly rather than a simplified one that would agree on
 //! most machines. The edits are two module paths -- `crate::emit` in `cli`,
-//! and a doc link in `emit` -- since the modules sit under `support` here.
+//! and a doc link in `emit` -- since the modules sit under `support` here,
+//! and one of this copy's own: `store::write_atomic` makes its temporary new,
+//! at 0600, where jayos's creates it through any link at its name
+//! (`create_temporary` says why).
 //!
 //! A fix to one copy is a fix to one copy: a change to any of these files in
 //! jayos is carried here by hand, diffed from the commit above.
