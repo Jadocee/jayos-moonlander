@@ -136,6 +136,30 @@ not counted as plugged in. Two things changed:
   gives: a git dependency on JayOS's workspace would tie this build to the
   repository it moved out of.
 
+### What the daemon takes from outside, and the bounds on it
+
+Since 2026-12-06 everything the daemon reads that something else chose is
+bounded, and what it writes cannot be redirected:
+
+- **A board's name** is the device's own string, which sysfs passes through
+  with any control character in it, and a newline in it began a second line
+  in the status file that JayOS's `moonlander-osd.sh` and doctor read as the
+  daemon's. Each run of control characters and whitespace is one space now,
+  and the name stops at 64 characters.
+- **Keymapp's reply** is refused past 64 KiB of DATA. The one-second limit on
+  a call bounded its time and not its size, and a socket that streamed DATA
+  frames for that second filled memory.
+- **moonlander.sh's note**, `announced`, is opened without following a link
+  or waiting on a FIFO, and read to its first 64 bytes: a link there led the
+  read wherever it pointed, and a FIFO held the loop that shows every popup.
+- **Its files** go through `store::write_atomic`, whose temporary is made with
+  O_EXCL at 0600, the one edit this copy of jayos-core carries
+  (`src/support/mod.rs`): `File::create` followed a link planted at the
+  temporary's name and wrote over whatever it named.
+- **Each popup** runs in a process group of its own through std's
+  `process_group`, where a `setsid` in an unsafe pre-exec hook did it, so a
+  signal aimed at the daemon's group still leaves a popup on screen.
+
 The daemon's files under `$XDG_RUNTIME_DIR/quickshell/` and the shell's
 program it runs are `contract/runtime.txt`; JayOS's lock screen, panel,
 overlay and doctor read them, and its `moonlander.sh` writes the note the
@@ -143,14 +167,15 @@ daemon reads.
 
 ## What has run, and what has only been read
 
-RUN, last on 2026-12-03, in a container that is not Arch, with no
-Moonlander, no Keymapp, no kontroll and no udev, all of it through
-`tools/check.sh`, which exits 0:
+RUN, last on 2026-12-06, in a container that is not Arch, under Rust
+1.100.1, with no Moonlander, no Keymapp, no kontroll and no udev, all of it
+through `tools/check.sh`, which exits 0:
 
-- `cargo test`: 179 tests, the six support modules' and the two programs'
+- `cargo test`: 186 tests, the six support modules' and the two programs'
   unit tests, all passing; `cargo clippy --all-targets -- -D warnings`, whose
   incompatible_msrv holds the code to the `rust-version` Cargo.toml states;
   and rustfmt.
+- `cargo audit` over `Cargo.lock`'s 31 crates: no advisory, and no warning.
 - `tests/shell/test-cli.sh`, 96 assertions: every verb against a stand-in
   kontroll that records what it is asked and refuses what kontroll refuses,
   once as 1.0.4 and once as 2.0.0, and `access` over rules written there in
@@ -165,10 +190,10 @@ Moonlander, no Keymapp, no kontroll and no udev, all of it through
 - `tests/shell/test-layers.sh`, 13: the built `jayos-keymapp-layers` over a
   database python3's sqlite3 writes in the schema third-party readers of
   Keymapp's show, and `jayos-moonlander status` through it.
-- `tests/shell/test-osd.sh`, 39: the built daemon against a fake USB tree, a
+- `tests/shell/test-osd.sh`, 40: the built daemon against a fake USB tree, a
   fake Keymapp speaking HTTP/2 and gRPC on a Unix socket, and an `osd.sh`
-  that writes down what it is asked.
-- `tests/shell/test-packaging.sh`, 44, and `tests/shell/test-release.sh`, 57
+  that writes down what it is asked and the process group it runs in.
+- `tests/shell/test-packaging.sh`, 44, and `tests/shell/test-release.sh`, 59
   (`docs/RELEASES.md` has those).
 - Sixteen mutations on 2026-11-12, each restored byte for byte afterwards, and
   each failed its suite: in the command, `color`'s shape check loosened, a
@@ -197,6 +222,16 @@ Moonlander, no Keymapp, no kontroll and no udev, all of it through
   stand-in kontroll's calls, `access`'s default and the Keymapp case each run
   under the machine's directories; and, with the overlay's stand-ins in
   `/usr/bin`, kontroll, keymapp, or both kept in the PATH built.
+- Fourteen more on 2026-12-06, over the bounds above and the release
+  workflow, each restored byte for byte and each failing its test: a board's
+  name keeping its control characters, and its length unbounded; the reply's
+  bound taken away; the note's link followed, its FIFO waited on, and its
+  read unbounded; the temporary made through a link, a stale one not
+  removed, and one left at the default mode; a popup started in the
+  daemon's own group, which only `tests/shell/test-osd.sh`'s new case
+  failed; and in the workflow, the check given a write token, the publish
+  not waiting for the check, the two put back into one job that writes, and
+  an action pinned by tag.
 
 READ, not run: a real Keymapp database, Keymapp's API, kontroll itself (1's
 interface was run once against a stand-in Keymapp in JayOS's history, and
