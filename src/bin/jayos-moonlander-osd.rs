@@ -228,15 +228,23 @@ fn usb_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// Every ZSA keyboard on the bus, by its sysfs name (`1-4.2`), with the name
-/// it gives itself.
+/// One look at the bus: every ZSA keyboard on it, by its sysfs name (`1-4.2`)
+/// with the name it gives itself, and whether one is waiting for USBGuard to
+/// allow it.
+#[derive(Debug, Default)]
+struct Bus {
+    boards: BTreeMap<String, String>,
+    held_back: bool,
+}
+
+/// Read the bus once for both answers, which were two walks of it.
 ///
 /// An entry with a colon is one of a device's interfaces, not a device, and
 /// has no idVendor of its own. A device that disappears between the listing
 /// and the read is simply not there, which is what it is.
-fn zsa_keyboards(root: &Path) -> BTreeMap<String, String> {
+fn look(root: &Path) -> Bus {
     let dir = root.join("sys/bus/usb/devices");
-    let mut out = BTreeMap::new();
+    let mut bus = Bus::default();
     for name in sysfs::entry_names(&dir) {
         if name.contains(':') {
             continue;
@@ -246,24 +254,15 @@ fn zsa_keyboards(root: &Path) -> BTreeMap<String, String> {
             continue;
         }
         if sysfs::read(at.join("authorized")).as_deref() == Some("0") {
+            bus.held_back = true;
             continue;
         }
         let product = sysfs::read(at.join("product"))
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| UNNAMED.to_string());
-        out.insert(name, product);
+        bus.boards.insert(name, product);
     }
-    out
-}
-
-/// Whether a ZSA keyboard on the bus is waiting for USBGuard to allow it.
-fn zsa_held_back(root: &Path) -> bool {
-    let dir = root.join("sys/bus/usb/devices");
-    sysfs::entry_names(&dir).iter().filter(|name| !name.contains(':')).any(|name| {
-        let at = dir.join(name);
-        sysfs::read(at.join("idVendor")).as_deref() == Some(ZSA_VENDOR)
-            && sysfs::read(at.join("authorized")).as_deref() == Some("0")
-    })
+    bus
 }
 
 /// The popups one look at the bus calls for, after the one before it.
@@ -992,7 +991,9 @@ fn status_line(boards: &BTreeMap<String, String>, keymapp: &Result<Status, Strin
 
 // ── the loop ────────────────────────────────────────────────────────────────
 
-fn watch(probe: bool) -> ExitCode {
+/// `files` is the directory the status and layer files go in, resolved once by
+/// main, which has made it already; None under `--probe`, which writes none.
+fn watch(probe: bool, files: Option<&Path>) -> ExitCode {
     let root = usb_root();
     let socket = keymapp_socket();
     let waiter = Waiter::new(&root);
@@ -1025,7 +1026,7 @@ fn watch(probe: bool) -> ExitCode {
     loop {
         let now = Instant::now();
         if now >= next_scan {
-            let seen = zsa_keyboards(&root);
+            let Bus { boards: seen, held_back } = look(&root);
             for (icon, message) in plug_popups(boards.as_ref(), &seen) {
                 if probe {
                     eprintln!("  {message}");
@@ -1044,7 +1045,7 @@ fn watch(probe: bool) -> ExitCode {
             next_scan = now
                 + if recheck {
                     RECHECK_AFTER
-                } else if zsa_held_back(&root) {
+                } else if held_back {
                     HELD_BACK_EVERY
                 } else {
                     waiter.rescan_every()
@@ -1097,15 +1098,15 @@ fn watch(probe: bool) -> ExitCode {
             next_ask = now + again;
         }
 
-        if !probe {
+        if let Some(dir) = files {
             let line = status_line(boards.as_ref().unwrap_or(&BTreeMap::new()), &keymapp);
             if line != said {
-                write_status_in(&run_dir(), &line);
+                write_status_in(dir, &line);
                 said = line;
             }
             let doc = layer_doc(plugged, &keymapp);
             if doc != layer_said {
-                write_layer_in(&run_dir(), &doc);
+                write_layer_in(dir, &doc);
                 layer_said = doc;
             }
         }
@@ -1124,14 +1125,15 @@ fn main() -> ExitCode {
     // refused to start over a mistyped flag in a login script would leave the
     // popups off for the session. jayos-core's cli.rs table in jayos named both.
     let probe = cli::Args::from_env().has("probe");
-    if !probe {
-        let dir = run_dir();
-        claim(&dir, |d| write_status_in(d, LOOKING_STATUS), write_pid_in);
-        if !dir.join("pid").exists() {
-            return emit::failure(format!("could not write {}", dir.join("pid").display()));
-        }
+    if probe {
+        return watch(true, None);
     }
-    watch(probe)
+    let dir = run_dir();
+    claim(&dir, |d| write_status_in(d, LOOKING_STATUS), write_pid_in);
+    if !dir.join("pid").exists() {
+        return emit::failure(format!("could not write {}", dir.join("pid").display()));
+    }
+    watch(false, Some(&dir))
 }
 
 #[cfg(test)]
@@ -1179,7 +1181,7 @@ mod tests {
         device(&root, "1-5", "046d", Some("USB Receiver"));
         device(&root, "2-1", "3297", None);
         device(&root, "usb1", "1d6b", Some("xHCI Host Controller"));
-        let found = zsa_keyboards(&root);
+        let found = look(&root).boards;
         assert_eq!(
             found.into_iter().collect::<Vec<_>>(),
             vec![
@@ -1196,15 +1198,15 @@ mod tests {
         device(&root, "1-6", "3297", Some("Voyager"));
         fs::write(root.join("sys/bus/usb/devices/1-4/authorized"), "0\n").unwrap();
         fs::write(root.join("sys/bus/usb/devices/1-6/authorized"), "1\n").unwrap();
-        let found = zsa_keyboards(&root);
+        let found = look(&root).boards;
         assert_eq!(
             found.into_iter().collect::<Vec<_>>(),
             vec![("1-6".to_string(), "Voyager".to_string())]
         );
         // Allowed, it is a board plugged in then, and is announced so.
-        let before = zsa_keyboards(&root);
+        let before = look(&root).boards;
         fs::write(root.join("sys/bus/usb/devices/1-4/authorized"), "1\n").unwrap();
-        let after = zsa_keyboards(&root);
+        let after = look(&root).boards;
         assert_eq!(
             plug_popups(Some(&before), &after),
             vec![(ICON_PLUGGED, "Moonlander Mark I connected".to_string())]
@@ -1217,14 +1219,14 @@ mod tests {
         device(&root, "1-4", "3297", Some("Moonlander Mark I"));
         device(&root, "1-5", "046d", Some("USB Receiver"));
         fs::write(root.join("sys/bus/usb/devices/1-5/authorized"), "0\n").unwrap();
-        assert!(!zsa_held_back(&root), "another vendor's blocked device is not a board waiting");
+        assert!(!look(&root).held_back, "another vendor's blocked device is not a board waiting");
         fs::write(root.join("sys/bus/usb/devices/1-4/authorized"), "0\n").unwrap();
-        assert!(zsa_held_back(&root), "a ZSA board USBGuard blocked is");
+        assert!(look(&root).held_back, "a ZSA board USBGuard blocked is");
         fs::write(root.join("sys/bus/usb/devices/1-4/authorized"), "1\n").unwrap();
-        assert!(!zsa_held_back(&root), "and once allowed it is not");
+        assert!(!look(&root).held_back, "and once allowed it is not");
         fs::create_dir_all(root.join("sys/bus/usb/devices/1-4:1.0")).unwrap();
         fs::write(root.join("sys/bus/usb/devices/1-4:1.0/authorized"), "0\n").unwrap();
-        assert!(!zsa_held_back(&root), "an interface's own flag is not the board's");
+        assert!(!look(&root).held_back, "an interface's own flag is not the board's");
     }
 
     fn layer_of(doc: &str) -> (Value, Value, Value) {
@@ -1276,7 +1278,7 @@ mod tests {
 
     #[test]
     fn no_bus_is_no_keyboard_rather_than_an_error() {
-        assert!(zsa_keyboards(&tmpdir("nobus")).is_empty());
+        assert!(look(&tmpdir("nobus")).boards.is_empty());
     }
 
     fn map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
