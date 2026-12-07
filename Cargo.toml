@@ -3,7 +3,7 @@ name = "jayos-moonlander"
 description = "ZSA Moonlander support for the JayOS shell: Keymapp's layer names and layout, the plug and layer popups, kontroll's commands and the udev rule that opens the board"
 # VERSION says the same; tests/shell/test-packaging.sh holds the two equal,
 # since a release is VERSION's and the binaries report this one.
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 # Rust's newest stable release, as JayOS's workspace floor is: Arch's rust and
 # the rustup toolchain JayOS's bootstrap selects are both at it. Resolver 3

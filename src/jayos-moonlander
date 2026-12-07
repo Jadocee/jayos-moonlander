@@ -84,7 +84,7 @@
 
 set -uo pipefail
 
-VERSION_TEXT=1.0.0
+VERSION_TEXT=1.0.1
 LAYERS="${QS_PKG_BIN_DIR:-${QS_PKG_BIN:-/usr/bin}}/jayos-keymapp-layers"
 
 # The chosen board's name (THE BOARD, WHERE THERE ARE TWO). A relative
