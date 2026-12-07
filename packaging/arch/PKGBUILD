@@ -24,7 +24,7 @@
 # read.
 
 pkgname=jayos-moonlander
-pkgver=1.0.0
+pkgver=1.0.1
 pkgrel=1
 pkgdesc="ZSA Moonlander support for the JayOS shell: Keymapp's layer names and layout, the plug and layer popups, kontroll's commands, and the udev rule that opens the board"
 arch=('x86_64' 'aarch64')
