@@ -167,10 +167,13 @@ keymapp() { python3 -I "$WORK/keymapp.py" "$SOCK" "$LAYER" "$REQUESTS" >/dev/nul
 keymapp
 
 # osd.sh, as the daemon finds it through QS_SCRIPTS_DIR: it writes down
-# what it was asked to show, one popup a line.
+# what it was asked to show, one popup a line, and in GROUPS its own pid and
+# the process group it runs in, the fifth field of /proc's stat.
 SCR="$WORK/scripts"; mkdir -p "$SCR"
 POPUPS="$WORK/popups.log"; : > "$POPUPS"
-printf '#!/usr/bin/env bash\nshift\nIFS="|"; printf "%%s\\n" "$*" >> %q\n' "$POPUPS" > "$SCR/osd.sh"
+GROUPS_LOG="$WORK/groups.log"; : > "$GROUPS_LOG"
+printf '#!/usr/bin/env bash\nshift\nIFS="|"; printf "%%s\\n" "$*" >> %q\nIFS=" " read -r -a stat < /proc/$$/stat\nprintf "%%s %%s\\n" "$$" "${stat[4]}" >> %q\n' \
+    "$POPUPS" "$GROUPS_LOG" > "$SCR/osd.sh"
 # The daemon beside the layer-name helper it looks for, as the package puts
 # both in /usr/bin: a stand-in helper here, and the real one at the end.
 RBIN="$WORK/realbin"; mkdir -p "$RBIN"
@@ -236,6 +239,23 @@ else
     bad "a layer that stays: announced by its name, for 1200 ms"; sed 's/^/         | /' "$POPUPS"
 fi
 layer_says "and the layer file follows it" '{"layer":1,"plugged":true,"why":""}'
+# Each popup leads a process group of its own, so a signal aimed at the
+# daemon's group leaves a popup on screen: every line the stand-in wrote has
+# its pid as its group, and none is the daemon's group.
+popup_groups() {
+    local daemon pid group n=0
+    read -r -a daemon < "/proc/$(cat "$RUN/pid")/stat" || return 1
+    while read -r pid group; do
+        [[ "$pid" == "$group" && "$group" != "${daemon[4]}" ]] || return 1
+        n=$((n + 1))
+    done < "$GROUPS_LOG"
+    (( n > 0 ))
+}
+if popup_groups; then
+    pass "each popup in a process group of its own, not the daemon's"
+else
+    bad "each popup in a process group of its own, not the daemon's"; sed 's/^/         | /' "$GROUPS_LOG"
+fi
 : > "$POPUPS"
 set_layer 2; sleep 0.15; set_layer 1
 sleep 1.5

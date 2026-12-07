@@ -145,6 +145,10 @@ const ZSA_VENDOR: &str = "3297";
 /// What a ZSA keyboard is called when it does not say.
 const UNNAMED: &str = "ZSA keyboard";
 
+/// The longest board name a popup or the status line carries, in characters.
+/// A USB string descriptor holds 126, and ZSA's names are a fraction of that.
+const NAME_MAX: usize = 64;
+
 /// How often the bus is read when inotify is watching it: a backstop for an
 /// event that was missed, not the way a plug is noticed.
 const RESCAN_EVERY: Duration = Duration::from_secs(30);
@@ -228,15 +232,43 @@ fn usb_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// Every ZSA keyboard on the bus, by its sysfs name (`1-4.2`), with the name
-/// it gives itself.
+/// A board's `product` attribute, as a popup and the status line can carry it.
+///
+/// The string is the device's own, so any device that claims ZSA's vendor id
+/// chooses it, and the kernel passes control characters through. A newline in
+/// it began a second line in the status file, which moonlander-osd.sh and the
+/// doctor read as the daemon's own. Each run of control characters and
+/// whitespace is one space here, and the name stops at NAME_MAX characters.
+fn board_name(product: Option<String>) -> String {
+    let product = product.unwrap_or_default();
+    let words: Vec<&str> = product
+        .split(|c: char| c.is_control() || c.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let name: String = words.join(" ").chars().take(NAME_MAX).collect();
+    match name.trim_end() {
+        "" => UNNAMED.to_string(),
+        name => name.to_string(),
+    }
+}
+
+/// One look at the bus: every ZSA keyboard on it, by its sysfs name (`1-4.2`)
+/// with the name it gives itself, and whether one is waiting for USBGuard to
+/// allow it.
+#[derive(Debug, Default)]
+struct Bus {
+    boards: BTreeMap<String, String>,
+    held_back: bool,
+}
+
+/// Read the bus once for both answers, which were two walks of it.
 ///
 /// An entry with a colon is one of a device's interfaces, not a device, and
 /// has no idVendor of its own. A device that disappears between the listing
 /// and the read is simply not there, which is what it is.
-fn zsa_keyboards(root: &Path) -> BTreeMap<String, String> {
+fn look(root: &Path) -> Bus {
     let dir = root.join("sys/bus/usb/devices");
-    let mut out = BTreeMap::new();
+    let mut bus = Bus::default();
     for name in sysfs::entry_names(&dir) {
         if name.contains(':') {
             continue;
@@ -246,24 +278,12 @@ fn zsa_keyboards(root: &Path) -> BTreeMap<String, String> {
             continue;
         }
         if sysfs::read(at.join("authorized")).as_deref() == Some("0") {
+            bus.held_back = true;
             continue;
         }
-        let product = sysfs::read(at.join("product"))
-            .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| UNNAMED.to_string());
-        out.insert(name, product);
+        bus.boards.insert(name, board_name(sysfs::read(at.join("product"))));
     }
-    out
-}
-
-/// Whether a ZSA keyboard on the bus is waiting for USBGuard to allow it.
-fn zsa_held_back(root: &Path) -> bool {
-    let dir = root.join("sys/bus/usb/devices");
-    sysfs::entry_names(&dir).iter().filter(|name| !name.contains(':')).any(|name| {
-        let at = dir.join(name);
-        sysfs::read(at.join("idVendor")).as_deref() == Some(ZSA_VENDOR)
-            && sysfs::read(at.join("authorized")).as_deref() == Some("0")
-    })
+    bus
 }
 
 /// The popups one look at the bus calls for, after the one before it.
@@ -442,6 +462,12 @@ const STREAM: u32 = 1;
 /// is refused before its length is allocated.
 const MAX_FRAME: usize = 16_384;
 
+/// The most of a reply's DATA this keeps. `GetStatus` answers in well under a
+/// hundred bytes. CALL_LIMIT bounds a call's time and not its size, and a
+/// server streaming DATA frames over a local socket for that second filled
+/// memory at gigabytes a second, so past this the reply is refused.
+const MAX_BODY: usize = 4 * MAX_FRAME;
+
 /// One frame: a nine-byte header, then the payload (RFC 9113 §4.1).
 fn frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
     let len = payload.len();
@@ -611,7 +637,11 @@ fn exchange(stream: &mut UnixStream, path: &str, deadline: Instant) -> Result<Ve
                 };
             }
             DATA if id == STREAM => {
-                body.extend_from_slice(unpadded(flags, &payload)?);
+                let data = unpadded(flags, &payload)?;
+                if body.len() + data.len() > MAX_BODY {
+                    return Err(format!("Keymapp's answer ran past {MAX_BODY} bytes"));
+                }
+                body.extend_from_slice(data);
                 if flags & END_STREAM != 0 {
                     return Ok(body);
                 }
@@ -865,6 +895,32 @@ fn layer_message(layer: i32, names: &[String]) -> String {
     }
 }
 
+/// The most of moonlander.sh's note this reads. A note is `<layer> <epoch>`.
+const NOTE_MAX: u64 = 64;
+
+/// moonlander.sh's `announced` note, or "" where there is none to read.
+///
+/// Opened without following a link and without waiting, and only its first
+/// NOTE_MAX bytes read. read_to_string followed a link at that name to
+/// whatever it named, /dev/zero a read that never ends, and a FIFO there held
+/// the open until something wrote to it, which stopped the loop that shows
+/// every popup.
+fn read_note(path: &Path) -> String {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    else {
+        return String::new();
+    };
+    let mut note = String::new();
+    match file.take(NOTE_MAX).read_to_string(&mut note) {
+        Ok(_) => note,
+        Err(_) => String::new(),
+    }
+}
+
 /// Whether moonlander.sh has said `layer` itself a moment ago: its
 /// `announced` note, `<layer> <epoch>`, naming it within SAID_FOR of `now`.
 fn said_already(note: &str, layer: i32, now: i64) -> bool {
@@ -911,16 +967,12 @@ impl Osd {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // SAFETY: setsid is async-signal-safe and touches nothing outside the
-        // child, the whole of what is allowed between fork and exec. A new
-        // session, for the reason jayos-lock-osd gives: a signal aimed at this
-        // daemon's group should not take a popup off the screen halfway.
-        unsafe {
-            command.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
+        // A process group of its own, for the reason jayos-lock-osd gives: a
+        // signal aimed at this daemon's group should not take a popup off the
+        // screen halfway. The group is all such a signal reaches, so this
+        // asks for no new session: setsid needed an unsafe pre_exec hook, and
+        // a hook kept std from starting each popup through posix_spawn.
+        command.process_group(0);
         match command.spawn() {
             Ok(child) => self.children.push(child),
             Err(e) => eprintln!("jayos-moonlander-osd: could not run {}: {e}", script.display()),
@@ -992,7 +1044,9 @@ fn status_line(boards: &BTreeMap<String, String>, keymapp: &Result<Status, Strin
 
 // ── the loop ────────────────────────────────────────────────────────────────
 
-fn watch(probe: bool) -> ExitCode {
+/// `files` is the directory the status and layer files go in, resolved once by
+/// main, which has made it already; None under `--probe`, which writes none.
+fn watch(probe: bool, files: Option<&Path>) -> ExitCode {
     let root = usb_root();
     let socket = keymapp_socket();
     let waiter = Waiter::new(&root);
@@ -1025,7 +1079,7 @@ fn watch(probe: bool) -> ExitCode {
     loop {
         let now = Instant::now();
         if now >= next_scan {
-            let seen = zsa_keyboards(&root);
+            let Bus { boards: seen, held_back } = look(&root);
             for (icon, message) in plug_popups(boards.as_ref(), &seen) {
                 if probe {
                     eprintln!("  {message}");
@@ -1044,7 +1098,7 @@ fn watch(probe: bool) -> ExitCode {
             next_scan = now
                 + if recheck {
                     RECHECK_AFTER
-                } else if zsa_held_back(&root) {
+                } else if held_back {
                     HELD_BACK_EVERY
                 } else {
                     waiter.rescan_every()
@@ -1080,8 +1134,7 @@ fn watch(probe: bool) -> ExitCode {
                 }
             }
             if let Some(layer) = layers.see(reading, now) {
-                let note = std::fs::read_to_string(paths::run_dir("moonlander").join("announced"))
-                    .unwrap_or_default();
+                let note = read_note(&paths::run_dir("moonlander").join("announced"));
                 let names = names.get_or_insert_with(layer_names);
                 let message = layer_message(layer, names);
                 if said_already(&note, layer, support::now_unix()) {
@@ -1097,15 +1150,15 @@ fn watch(probe: bool) -> ExitCode {
             next_ask = now + again;
         }
 
-        if !probe {
+        if let Some(dir) = files {
             let line = status_line(boards.as_ref().unwrap_or(&BTreeMap::new()), &keymapp);
             if line != said {
-                write_status_in(&run_dir(), &line);
+                write_status_in(dir, &line);
                 said = line;
             }
             let doc = layer_doc(plugged, &keymapp);
             if doc != layer_said {
-                write_layer_in(&run_dir(), &doc);
+                write_layer_in(dir, &doc);
                 layer_said = doc;
             }
         }
@@ -1124,14 +1177,15 @@ fn main() -> ExitCode {
     // refused to start over a mistyped flag in a login script would leave the
     // popups off for the session. jayos-core's cli.rs table in jayos named both.
     let probe = cli::Args::from_env().has("probe");
-    if !probe {
-        let dir = run_dir();
-        claim(&dir, |d| write_status_in(d, LOOKING_STATUS), write_pid_in);
-        if !dir.join("pid").exists() {
-            return emit::failure(format!("could not write {}", dir.join("pid").display()));
-        }
+    if probe {
+        return watch(true, None);
     }
-    watch(probe)
+    let dir = run_dir();
+    claim(&dir, |d| write_status_in(d, LOOKING_STATUS), write_pid_in);
+    if !dir.join("pid").exists() {
+        return emit::failure(format!("could not write {}", dir.join("pid").display()));
+    }
+    watch(false, Some(&dir))
 }
 
 #[cfg(test)]
@@ -1172,6 +1226,39 @@ mod tests {
     }
 
     #[test]
+    fn the_note_is_read_from_a_regular_file_and_only_its_first_bytes() {
+        let dir = tmpdir("note");
+        let note = dir.join("announced");
+        fs::write(&note, "2 1000\n").unwrap();
+        assert_eq!(read_note(&note), "2 1000\n");
+        fs::write(&note, "7".repeat(1 << 20)).unwrap();
+        assert_eq!(read_note(&note).len() as u64, NOTE_MAX);
+        assert_eq!(read_note(&dir.join("missing")), "");
+    }
+
+    #[test]
+    fn a_link_or_a_fifo_at_the_note_is_no_note_and_no_wait() {
+        let dir = tmpdir("note-planted");
+        let target = dir.join("elsewhere");
+        fs::write(&target, "2 1000\n").unwrap();
+        let link = dir.join("announced");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(read_note(&link), "", "a link is not followed");
+
+        let fifo = dir.join("fifo");
+        let made = Command::new("mkfifo").arg(&fifo).status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("skip a fifo at the note: mkfifo did not make one");
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = thread::spawn(move || tx.send(read_note(&fifo)).unwrap());
+        let read = rx.recv_timeout(Duration::from_secs(2));
+        assert_eq!(read.as_deref(), Ok(""), "a FIFO with no writer did not hold the read");
+        reader.join().unwrap();
+    }
+
+    #[test]
     fn only_zsa_devices_are_keyboards_here_and_interfaces_are_not_devices() {
         let root = tmpdir("bus");
         device(&root, "1-4", "3297", Some("Moonlander Mark I"));
@@ -1179,7 +1266,7 @@ mod tests {
         device(&root, "1-5", "046d", Some("USB Receiver"));
         device(&root, "2-1", "3297", None);
         device(&root, "usb1", "1d6b", Some("xHCI Host Controller"));
-        let found = zsa_keyboards(&root);
+        let found = look(&root).boards;
         assert_eq!(
             found.into_iter().collect::<Vec<_>>(),
             vec![
@@ -1196,15 +1283,15 @@ mod tests {
         device(&root, "1-6", "3297", Some("Voyager"));
         fs::write(root.join("sys/bus/usb/devices/1-4/authorized"), "0\n").unwrap();
         fs::write(root.join("sys/bus/usb/devices/1-6/authorized"), "1\n").unwrap();
-        let found = zsa_keyboards(&root);
+        let found = look(&root).boards;
         assert_eq!(
             found.into_iter().collect::<Vec<_>>(),
             vec![("1-6".to_string(), "Voyager".to_string())]
         );
         // Allowed, it is a board plugged in then, and is announced so.
-        let before = zsa_keyboards(&root);
+        let before = look(&root).boards;
         fs::write(root.join("sys/bus/usb/devices/1-4/authorized"), "1\n").unwrap();
-        let after = zsa_keyboards(&root);
+        let after = look(&root).boards;
         assert_eq!(
             plug_popups(Some(&before), &after),
             vec![(ICON_PLUGGED, "Moonlander Mark I connected".to_string())]
@@ -1217,14 +1304,14 @@ mod tests {
         device(&root, "1-4", "3297", Some("Moonlander Mark I"));
         device(&root, "1-5", "046d", Some("USB Receiver"));
         fs::write(root.join("sys/bus/usb/devices/1-5/authorized"), "0\n").unwrap();
-        assert!(!zsa_held_back(&root), "another vendor's blocked device is not a board waiting");
+        assert!(!look(&root).held_back, "another vendor's blocked device is not a board waiting");
         fs::write(root.join("sys/bus/usb/devices/1-4/authorized"), "0\n").unwrap();
-        assert!(zsa_held_back(&root), "a ZSA board USBGuard blocked is");
+        assert!(look(&root).held_back, "a ZSA board USBGuard blocked is");
         fs::write(root.join("sys/bus/usb/devices/1-4/authorized"), "1\n").unwrap();
-        assert!(!zsa_held_back(&root), "and once allowed it is not");
+        assert!(!look(&root).held_back, "and once allowed it is not");
         fs::create_dir_all(root.join("sys/bus/usb/devices/1-4:1.0")).unwrap();
         fs::write(root.join("sys/bus/usb/devices/1-4:1.0/authorized"), "0\n").unwrap();
-        assert!(!zsa_held_back(&root), "an interface's own flag is not the board's");
+        assert!(!look(&root).held_back, "an interface's own flag is not the board's");
     }
 
     fn layer_of(doc: &str) -> (Value, Value, Value) {
@@ -1276,7 +1363,29 @@ mod tests {
 
     #[test]
     fn no_bus_is_no_keyboard_rather_than_an_error() {
-        assert!(zsa_keyboards(&tmpdir("nobus")).is_empty());
+        assert!(look(&tmpdir("nobus")).boards.is_empty());
+    }
+
+    #[test]
+    fn a_name_the_device_gives_reaches_the_status_on_one_line() {
+        let root = tmpdir("bus-name");
+        device(&root, "1-4", "3297", Some("Moonlander\nrunning: Voyager plugged in\tagain\u{7}"));
+        let boards = look(&root).boards;
+        let name = &boards["1-4"];
+        assert_eq!(name, "Moonlander running: Voyager plugged in again");
+        let status = status_line(&boards, &Err("x".to_string()));
+        assert_eq!(status.lines().count(), 1, "{status:?}");
+    }
+
+    #[test]
+    fn a_long_name_stops_at_name_max_and_a_blank_one_is_unnamed() {
+        let long = "M".repeat(400);
+        assert_eq!(board_name(Some(long)).chars().count(), NAME_MAX);
+        let cut = format!("{} tail", "x".repeat(NAME_MAX - 1));
+        assert_eq!(board_name(Some(cut)), "x".repeat(NAME_MAX - 1), "no space left at the cut");
+        assert_eq!(board_name(Some("\n\t \u{1b}".to_string())), UNNAMED);
+        assert_eq!(board_name(None), UNNAMED);
+        assert_eq!(board_name(Some("Moonlander Mark I".to_string())), "Moonlander Mark I");
     }
 
     fn map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -1665,6 +1774,28 @@ mod tests {
             s.write_all(&[0x01, 0x00, 0x00, DATA, 0, 0, 0, 0, 1]).unwrap();
         });
         assert!(answer.unwrap_err().contains("frame"));
+    }
+
+    #[test]
+    fn a_reply_longer_than_max_body_is_refused_as_it_arrives() {
+        let chunk = vec![0u8; MAX_FRAME];
+        let (answer, _) = call(move |s| {
+            send(s, HEADERS, END_HEADERS, STREAM, &[0x88]);
+            for _ in 0..=MAX_BODY / MAX_FRAME {
+                send(s, DATA, 0, STREAM, &chunk);
+            }
+        });
+        assert!(answer.unwrap_err().contains("ran past"));
+
+        // And a reply of exactly MAX_BODY is still read.
+        let body = vec![0u8; MAX_BODY];
+        let (answer, _) = call(move |s| {
+            for part in body.chunks(MAX_FRAME) {
+                send(s, DATA, 0, STREAM, part);
+            }
+            send(s, HEADERS, END_HEADERS | END_STREAM, STREAM, &[0x88]);
+        });
+        assert_eq!(answer.unwrap().len(), MAX_BODY);
     }
 
     #[test]

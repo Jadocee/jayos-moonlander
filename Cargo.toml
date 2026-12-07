@@ -5,12 +5,13 @@ description = "ZSA Moonlander support for the JayOS shell: Keymapp's layer names
 # since a release is VERSION's and the binaries report this one.
 version = "1.0.0"
 edition = "2021"
-# The oldest Rust that builds this, which is rusqlite's: 0.43 declares 1.89,
-# and resolver 3 picks no dependency that wants a newer one. Raised from 1.85,
-# jayos's floor when the code moved here, with rusqlite from 0.32; JayOS's
-# workspace sets the same 1.89. Held by `cargo clippy` under its
+# Rust's newest stable release, as JayOS's workspace floor is: Arch's rust and
+# the rustup toolchain JayOS's bootstrap selects are both at it. Resolver 3
+# picks no dependency that wants a newer one, and the highest floor any
+# dependency declares is rusqlite 0.43's 1.89, which was this floor before
+# every floor moved to its latest. Held by `cargo clippy` under its
 # incompatible_msrv lint, which names any call this version does not have.
-rust-version = "1.89"
+rust-version = "1.100"
 license = "MIT"
 resolver = "3"
 repository = "https://github.com/Jadocee/jayos-moonlander"

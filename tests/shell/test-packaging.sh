@@ -15,11 +15,11 @@
 # JayOS reads that list to find the commands, and a udev rule installed
 # somewhere udev does not read is a keyboard nobody can open, with nothing
 # failing. `steps.sh check` runs against a cargo and suites that only answer,
-# over binaries readelf can read: /bin/true, which links libc alone, passes
-# the NEEDED gate, and a program that links a library depends= does not
-# install is refused. The recipe's functions run with a steps.sh that writes
-# down what it was asked, and its install file's functions with a udevadm that
-# does.
+# over binaries readelf can read: one the suite builds, which links libc
+# alone, passes the NEEDED gate, and a program that links a library depends=
+# does not install is refused. The recipe's functions run with a steps.sh
+# that writes down what it was asked, and its install file's functions with a
+# udevadm that does.
 #
 # Exit 0 when every case passes, 1 when any fails, 2 when it could not run.
 
@@ -121,8 +121,21 @@ check "a verb steps.sh does not have: refused" 1 "$ST"
 # ── the gates check puts in front of a package ───────────────────────────────
 echo
 echo "steps.sh check"
+# THE STAND-IN BINARY IS BUILT HERE, by the C compiler cargo links with, so it
+# links libc alone on any machine and the NEEDED gate reads it as it reads a
+# real build. It was the machine's own true(1), which holds only where true
+# is a program of its own: on Ubuntu 26.04's runner env is uutils' multicall
+# binary, which links libselinux and libsystemd, and jayos-video's suite, which
+# took env, failed that release there.
+TRUE_BIN="$WORK/standin-true"
+standin() {
+    printf 'int main(void) { return 0; }\n' > "$TRUE_BIN.c"
+    command -v cc >/dev/null 2>&1 && cc -o "$TRUE_BIN" "$TRUE_BIN.c"
+}
 if ! command -v readelf >/dev/null 2>&1; then
     skip "check's gates not exercised: readelf (binutils) is not installed"
+elif ! standin; then
+    skip "check's gates not exercised: no C compiler here built the stand-in binary"
 else
     # A cargo that answers 0 and writes down what it was asked, and three
     # suites that answer as a file says: the gates are steps.sh's, and what
@@ -146,8 +159,8 @@ else
     check "no build: refused" 1 "$ST"
     says "saying so" "build first" "$OUT"
 
-    cp /bin/true "$TREE/target/release/jayos-keymapp-layers"
-    cp /bin/true "$TREE/target/release/jayos-moonlander-osd"
+    cp "$TRUE_BIN" "$TREE/target/release/jayos-keymapp-layers"
+    cp "$TRUE_BIN" "$TREE/target/release/jayos-moonlander-osd"
     : > "$WORK/cargo.calls"; : > "$WORK/suite.bin"
     OUT=$(stepcheck); ST=$?
     check "binaries that link libc alone, tests and suites passing: exit 0" 0 "$ST"
@@ -172,7 +185,7 @@ else
         OUT=$(stepcheck); ST=$?
         check "a binary that links a library depends= does not install: refused" 1 "$ST"
         says "naming the library" "links what depends= does not install" "$OUT"
-        cp /bin/true "$TREE/target/release/jayos-moonlander-osd"
+        cp "$TRUE_BIN" "$TREE/target/release/jayos-moonlander-osd"
     else
         skip "the NEEDED refusal not exercised: no program here links a library outside glibc and gcc-libs"
     fi

@@ -44,6 +44,15 @@ it -- on `main`, and that `VERSION` at the tag is its version;
 commits since the release before it, counting only tags that verify as
 releases; and `publish` makes the GitHub release with them.
 
+It does that in two jobs, since 2026-12-06. The first verifies the tag and
+runs the check under a token that can only read: the check runs cargo's build
+scripts and every dependency's code, and a hosted runner's passwordless sudo
+reaches the job's token in the runner's memory whether or not a step was
+handed it. The second, the only job whose token can write, starts once the
+first has passed, checks the tag out afresh, verifies it again, writes the
+notes and publishes, running nothing but this repository's scripts and `gh`.
+`tests/shell/test-release.sh` holds each job to its permission.
+
 Ubuntu's runner has no mold, the linker the recipe builds with, so the
 workflow installs it from Ubuntu's archive before the check. Without it the
 check links with Rust's own linker and lists that link as not exercised.
@@ -81,25 +90,26 @@ Once, in the clone the release is made from:
 4. In JayOS, `tools/package-release.sh jayos-moonlander <version> --apply`,
    then commit what it changed there.
 
-The first is 1.0.0, the first version this package has. Until it is made and
-pinned, JayOS's recipe pins none, JayOS cannot build this package, and its
-Moonlander setup stops at the package with that said: Keymapp and kontroll
-install, and the board's layer names, popups and udev rule wait for the
-release.
+The first is 1.0.0, the first version this package has, made on 2026-12-04
+and published by the workflow, then a single job; JayOS's recipe pins it by
+tag and commit. Before it, JayOS's recipe pinned none, JayOS could not build
+this package, and its Moonlander setup stopped at the package with that said.
 
 ## What has run, and what has only been read
 
-RUN, on 2026-11-12, in a container that is not Arch (Ubuntu 24.04, cargo
-stable, OpenSSH 9.6 installed for the release suite):
+RUN, last on 2026-12-06, in a container that is not Arch (Ubuntu 24.04, Rust
+1.100.1, OpenSSH installed for the release suite):
 
-- `tests/shell/test-release.sh`, 57 assertions, against scratch repositories,
+- `tests/shell/test-release.sh`, 59 assertions, against scratch repositories,
   a bare origin, and two keys `ssh-keygen` made for the run: every refusal
   above, a release made, signed, verified and pushed, two more after it, a
   stranger's key refused with the tag deleted unpushed, `verify` over a
   lightweight tag, an unsigned one, a stranger's, one off `main` and one whose
   `VERSION` says otherwise, the notes counted from the release before, and
-  `publish`'s call of `gh release create` against a stand-in.
-- `tests/shell/test-packaging.sh`, 34 assertions: the four versions agree;
+  `publish`'s call of `gh release create` against a stand-in; and the
+  workflow's two jobs, each held to its permission, with every action pinned
+  by commit.
+- `tests/shell/test-packaging.sh`, 44 assertions: the four versions agree;
   `steps.sh package`, from a scratch copy of the tree, installs exactly
   `contract/files.txt`, byte for byte and at the modes it should; `steps.sh
   check` refuses no build, a binary that links a library `depends=` does not
@@ -109,7 +119,7 @@ stable, OpenSSH 9.6 installed for the release suite):
   file's two functions against a stand-in udevadm.
 - `tools/check.sh` over the tree: exit 0.
 
-Read, not run: makepkg, which this container does not have, so neither recipe
-has run under it; pacman installing what it makes and running the install
-file; the workflow on GitHub's runners; `gh release create` against GitHub;
-and a release of this repository, of which none exists yet.
+On GitHub's runners the workflow, as one job, verified, checked and published
+v1.0.0 on 2026-12-04. Read, not run: makepkg, which this container does not
+have, so neither recipe has run under it; pacman installing what it makes and
+running the install file; and the workflow as two jobs.
