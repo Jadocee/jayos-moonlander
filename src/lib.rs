@@ -4,6 +4,8 @@
 //! layout Keymapp flashed out of Keymapp's own database, and
 //! `jayos-moonlander-osd`, the daemon that says when a ZSA keyboard is plugged
 //! in, unplugged or changes layer. Each carries its own unit tests; this
-//! library is only what they share, which is `support`.
+//! library is what they share: `support`, and `oryx`, the board's own
+//! protocol.
 
+pub mod oryx;
 pub mod support;
