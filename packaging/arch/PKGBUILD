@@ -40,10 +40,11 @@ depends=('glibc' 'gcc-libs' 'bash' 'jq' 'coreutils' 'procps-ng' 'gawk' 'grep' 's
 # Keymapp and kontroll are ZSA's, and in the AUR alone, so they are not
 # dependencies a pacman -U could satisfy: JayOS's Moonlander setup installs
 # them first, through its jayos-aur, and this package answers without them
-# -- `status` says kontroll is not installed, and the plug popups need
-# neither.
+# -- the daemon reaches the board itself, `status` says what is missing, and
+# the plug popups need neither. curl asks Oryx for names, only where asked to.
 optdepends=('zsa-keymapp-bin: Keymapp, whose API kontroll 1 and the layer popups read, and whose database the names come from'
-            'zsa-kontroll: kontroll, 1 through Keymapp or 2 on its own, the command every verb that sets something runs')
+            'zsa-kontroll: kontroll, 1 through Keymapp or 2 on its own, which the verbs fall back to where the daemon holds no connection'
+            'curl: layer names from Oryx, where JAYOS_MOONLANDER_ORYX asks for them; pacman brings it already')
 # cargo is provided by the rustup package as well as by rust, so either
 # toolchain satisfies makepkg; git for JayOS's recipe's source line, kept
 # here so that both recipes ask for the same makedepends; and mold, which

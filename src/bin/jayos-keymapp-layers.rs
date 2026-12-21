@@ -21,19 +21,40 @@
 //!
 //! `kontroll status` reports a layer NUMBER, so everything downstream says
 //! "layer 3" where the keyboard's own software says "Symbols". Keymapp keeps
-//! the layout it flashed in a local SQLite file, and reading that is the only
-//! way to get the names without asking Oryx over the network -- which would
-//! mean an account and a round trip to answer a question about hardware on this
-//! desk.
+//! the layout it flashed in a local SQLite file, and reading that is the way
+//! to get the names without asking Oryx over the network.
+//!
+//! NAMES WITHOUT KEYMAPP. Where Keymapp's database does not hold the revision
+//! the board runs -- no Keymapp at all, or a board flashed with zapp or from
+//! another machine -- Oryx's public API does, for a public layout, and is
+//! asked where JAYOS_MOONLANDER_ORYX or `--oryx` says it may be
+//! (src/oryx_api.rs has what is sent, to whom, and how it is kept). The order:
+//!
+//! 1. Keymapp's database, the revision a plugged-in board's serial names --
+//!    on this machine already, and the same document Oryx would send;
+//! 2. Oryx, for that revision, kept by revision under the XDG cache once
+//!    asked, where it is asked at all;
+//! 3. Keymapp's database, its newest revision, as before;
+//! 4. nothing, which the shell says as layer numbers.
+//!
+//! A private layout Oryx does not answer for falls to 3, then 4.
+//!
+//! PROVENANCE. `names` and `layout` say which revision they read and whether
+//! it is the board's own: `revision`, its Oryx hash, `matched`, true where a
+//! plugged-in board's serial names it, and `source`, `keymapp` or `oryx`,
+//! after the keys they always had. A layout read from the newest revision for
+//! a board that runs another is not the board's, and JayOS's panel can say
+//! so rather than draw another revision's keys.
 //!
 //! WHAT IT PRINTS
 //!
 //! ```text
-//! {"names":["Base","Symbols","Numbers"],"error":""}
+//! {"names":["Base","Symbols","Numbers"],"error":"","revision":"q8Rm2a","matched":true,"source":"keymapp"}
 //! ```
 //!
-//! Always both keys, always that shape. A failure fills in `error` and leaves
-//! `names` empty rather than printing something else: 50-hardware.sh greps
+//! Always those keys, always that shape. A failure fills in `error` and leaves
+//! `names` empty, `revision` and `source` empty and `matched` false, rather
+//! than printing something else: 50-hardware.sh greps
 //! `"error":"..."` out of this to say *why* names are unavailable, and
 //! moonlander.sh indexes `names` without looking at anything else, so an
 //! envelope that changes shape when it fails is an envelope neither can read.
@@ -178,6 +199,8 @@
 //! nothing at all, and `$(...)` had already stripped the trailing newline of
 //! one that matched -- but recorded rather than claimed as fidelity.
 
+use jayos_moonlander::oryx::Model;
+use jayos_moonlander::oryx_api;
 use jayos_moonlander::support::{cli::Args, emit, paths, sysfs};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -186,7 +209,7 @@ use serde_json::{Map, Value};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// The revision a keyboard's serial names.
 ///
@@ -194,6 +217,10 @@ use std::time::Duration;
 /// schema the module comment cites, and it is the one query that is right
 /// after the keyboard is re-flashed to an older revision.
 const FLASHED_QUERY: &str = "SELECT data FROM revision WHERE revisionId = ?1 LIMIT 1";
+
+/// Where a document came from, as `source` says it.
+const KEYMAPP: &str = "keymapp";
+const FROM_ORYX: &str = "oryx";
 
 /// The newest revision, for when no keyboard says which.
 ///
@@ -216,7 +243,7 @@ const FLASHED_QUERY: &str = "SELECT data FROM revision WHERE revisionId = ?1 LIM
 /// and taken out again when removing it failed no test. The fixture behind
 /// `the_newest_revision_is_not_the_hash_that_sorts_last` stores BLOBs, so a
 /// SQLite that stopped reading them as text fails it.
-const NEWEST_QUERY: &str = "SELECT data FROM revision \
+const NEWEST_QUERY: &str = "SELECT revisionId, data FROM revision \
     ORDER BY CASE WHEN json_valid(data) \
     THEN json_extract(data, '$.layout.revision.createdAt') END DESC, \
     rowid DESC LIMIT 1";
@@ -278,16 +305,44 @@ const MAX_CODE_CHARS: usize = 48;
 ///
 /// `names` first and `error` second, matching the object the jq built, because
 /// 50-hardware.sh reads this with `grep -oP '"names":\s*\[\K[^]]*'` and a
-/// reordering would silently stop it counting.
+/// reordering would silently stop it counting; the header's PROVENANCE after
+/// them.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 struct Layers {
     names: Vec<String>,
     error: String,
+    revision: String,
+    matched: bool,
+    source: String,
 }
 
 impl Layers {
     fn failed(reason: impl Into<String>) -> Self {
-        Layers { names: Vec::new(), error: reason.into() }
+        Layers { error: reason.into(), ..Layers::default() }
+    }
+}
+
+/// A layout document, and where it came from: the header's PROVENANCE.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Found {
+    data: String,
+    revision: String,
+    matched: bool,
+    source: &'static str,
+}
+
+/// The names out of a document found, with where it came from; a document
+/// that does not read is the failure it always was, with no provenance.
+fn layers_of(found: Found) -> Layers {
+    let layers = layers_from_layout(&found.data);
+    if !layers.error.is_empty() {
+        return layers;
+    }
+    Layers {
+        revision: found.revision,
+        matched: found.matched,
+        source: found.source.to_string(),
+        ..layers
     }
 }
 
@@ -440,7 +495,7 @@ fn names_in(layout: &Map<String, Value>) -> Vec<String> {
 /// The inner level: the text of a `data` column.
 fn layers_from_layout(data: &str) -> Layers {
     match serde_json::from_str::<Value>(without_bom(data)) {
-        Ok(Value::Object(layout)) => Layers { names: names_in(&layout), error: String::new() },
+        Ok(Value::Object(layout)) => Layers { names: names_in(&layout), ..Layers::default() },
         // Anything that is not an object -- a bare array, a number, a truncated
         // document -- is data we cannot read, which is a failure and says so.
         _ => Layers::failed(UNREADABLE),
@@ -602,14 +657,23 @@ fn revision_in(serial: &str) -> Option<&str> {
     (!layout.is_empty() && !revision.is_empty() && !revision.contains('/')).then_some(revision)
 }
 
-/// The revision each plugged-in ZSA keyboard is running, in bus order.
+/// A plugged-in ZSA keyboard's serial, read as an Oryx build's, and its
+/// product id, which says its geometry to Oryx.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Flashed {
+    layout: String,
+    revision: String,
+    pid: Option<u16>,
+}
+
+/// Each plugged-in ZSA keyboard whose serial names a revision, in bus order.
 ///
 /// A device, not an interface: an entry with a colon is one of a device's
 /// interfaces and has no `serial` of its own. More than one ZSA keyboard is
 /// read in bus order and the first whose revision Keymapp holds wins, which
 /// is a guess -- Keymapp's own answer for which board it is connected to is
 /// over its API, which this does not speak.
-fn flashed_revisions(root: &Path) -> Vec<String> {
+fn flashed(root: &Path) -> Vec<Flashed> {
     let dir = root.join("sys/bus/usb/devices");
     let mut out = Vec::new();
     for name in sysfs::entry_names(&dir) {
@@ -620,39 +684,132 @@ fn flashed_revisions(root: &Path) -> Vec<String> {
         if sysfs::read(at.join("idVendor")).as_deref() != Some(ZSA_VENDOR) {
             continue;
         }
-        if let Some(revision) = sysfs::read(at.join("serial")).as_deref().and_then(revision_in) {
-            out.push(revision.to_string());
-        }
+        let Some(serial) = sysfs::read(at.join("serial")) else { continue };
+        let Some(revision) = revision_in(&serial) else { continue };
+        let layout = serial.split_once('/').map(|(l, _)| l.to_string()).unwrap_or_default();
+        let pid = sysfs::read(at.join("idProduct")).and_then(|p| u16::from_str_radix(&p, 16).ok());
+        out.push(Flashed { layout, revision: revision.to_string(), pid });
     }
     out
 }
 
-/// The row whose layout this reads: the first of `revisions` Keymapp holds,
-/// else the newest. The module comment has the order and why.
-fn layout_row(conn: &Connection, revisions: &[String]) -> rusqlite::Result<Option<SqlValue>> {
-    for revision in revisions {
-        let found = conn
-            .query_row(FLASHED_QUERY, [revision], |row| row.get::<_, SqlValue>(0))
-            .optional()?;
-        if found.is_some() {
-            return Ok(found);
-        }
-    }
-    conn.query_row(NEWEST_QUERY, [], |row| row.get::<_, SqlValue>(0)).optional()
+/// The revisions alone, in bus order: the tests' way in.
+#[cfg(test)]
+fn flashed_revisions(root: &Path) -> Vec<String> {
+    flashed(root).into_iter().map(|f| f.revision).collect()
 }
 
-/// Read the layout out of the database: the revision on the keyboard where
-/// one of `revisions` is stored, else the newest.
+/// The names from the database alone, Oryx not asked, for boards running
+/// `revisions`: the tests' way into `found_here`, the one path there is.
+#[cfg(test)]
 fn layers_from_db(path: &Path, revisions: &[String]) -> Layers {
-    match document_from_db(path, revisions) {
-        Ok(data) => layers_from_layout(&data),
+    let boards: Vec<Flashed> = revisions
+        .iter()
+        .map(|r| Flashed { layout: String::new(), revision: r.clone(), pid: None })
+        .collect();
+    match found_here(path, &boards, None) {
+        Ok(found) => layers_of(found),
         Err(reason) => Layers::failed(reason),
     }
 }
 
-/// The document `names` and `layout` read: the `data` column of the row
-/// [`layout_row`] chooses, as text, or why there is none.
-fn document_from_db(path: &Path, revisions: &[String]) -> Result<String, String> {
+/// Every source, in the header's order: the database's row for the board's
+/// revision, Oryx's for it where `oryx` says where and may be asked, then the
+/// database's newest. The database's failure is the answer where Oryx was not
+/// asked or had nothing, with Oryx's reason beside it.
+fn found_here(
+    path: &Path,
+    boards: &[Flashed],
+    oryx: Option<(&Path, &str, bool)>,
+) -> Result<Found, String> {
+    let revisions: Vec<String> = boards.iter().map(|b| b.revision.clone()).collect();
+    let db = open_db(path);
+    let exact = match &db {
+        Ok(conn) => exact_row(conn, &revisions),
+        Err(why) => Err(why.clone()),
+    };
+    if let Ok(Some(found)) = &exact {
+        return Ok(found.clone());
+    }
+    let mut oryx_why: Option<String> = None;
+    if let Some((cache, base, plain_http)) = oryx {
+        for board in boards {
+            let asked = oryx_api::Asked {
+                layout: board.layout.clone(),
+                revision: board.revision.clone(),
+                geometry: board.pid.and_then(|pid| Model::from_pid(pid).map(|m| m.geometry(pid))),
+            };
+            match oryx_api::document(&asked, cache, base, plain_http, SystemTime::now()) {
+                Ok(data) => {
+                    return Ok(Found {
+                        data,
+                        revision: board.revision.clone(),
+                        matched: true,
+                        source: FROM_ORYX,
+                    })
+                }
+                Err(miss) => {
+                    oryx_why.get_or_insert_with(|| miss.words().to_string());
+                }
+            }
+        }
+    }
+    let newest = match (&db, exact) {
+        (Ok(conn), Ok(None)) => {
+            newest_row(conn).and_then(|row| row.ok_or_else(|| NO_LAYOUT.to_string()))
+        }
+        (_, Err(why)) => Err(why),
+        (Err(why), _) => Err(why.clone()),
+        (Ok(_), Ok(Some(found))) => Ok(found),
+    };
+    match (newest, oryx_why) {
+        (Ok(found), _) => Ok(found),
+        (Err(why), Some(oryx_why)) => Err(format!("{why}; and Oryx: {oryx_why}")),
+        (Err(why), None) => Err(why),
+    }
+}
+
+/// The row of the first of `revisions` the database holds.
+fn exact_row(conn: &Connection, revisions: &[String]) -> Result<Option<Found>, String> {
+    for revision in revisions {
+        let row = conn
+            .query_row(FLASHED_QUERY, [revision], |row| row.get::<_, SqlValue>(0))
+            .optional()
+            .map_err(|e| format!("could not read the Keymapp database: {e}"))?;
+        if let Some(value) = row {
+            let data = row_text(value)?;
+            return Ok(Some(Found {
+                data,
+                revision: revision.clone(),
+                matched: true,
+                source: KEYMAPP,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// The newest row, which no plugged-in board's serial named: `matched` is
+/// false, since a board whose revision the database held was answered from
+/// that row instead.
+fn newest_row(conn: &Connection) -> Result<Option<Found>, String> {
+    let row = conn
+        .query_row(NEWEST_QUERY, [], |row| {
+            Ok((row.get::<_, SqlValue>(0)?, row.get::<_, SqlValue>(1)?))
+        })
+        .optional()
+        .map_err(|e| format!("could not read the Keymapp database: {e}"))?;
+    let Some((revision, value)) = row else { return Ok(None) };
+    let revision = match revision {
+        SqlValue::Text(text) => text,
+        SqlValue::Blob(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => String::new(),
+    };
+    Ok(Some(Found { data: row_text(value)?, revision, matched: false, source: KEYMAPP }))
+}
+
+/// The database, opened read-only, or why it cannot be.
+fn open_db(path: &Path) -> Result<Connection, String> {
     // Readable, not merely present: the shell's test was `[[ ! -r "$KM_DB" ]]`,
     // and the message it printed tells someone with no layout what to do about
     // it. Left to SQLite this would be "unable to open database file", which is
@@ -676,15 +833,18 @@ fn document_from_db(path: &Path, revisions: &[String]) -> Result<String, String>
         // that a concurrent flash makes this fail sooner than it might have.
         eprintln!("jayos-keymapp-layers: could not set the busy timeout: {e}");
     }
+    Ok(conn)
+}
 
-    // The column as a `Value` rather than as a `String`. A NULL `data` is not a
-    // read error, it is a row whose payload is not text -- which is the
-    // `type != "string"` arm of the jq -- and asking rusqlite for a String there
-    // reports it as a type error instead, with SQLite's wording rather than
-    // ours.
-    match layout_row(&conn, revisions) {
-        Ok(None) => Err(NO_LAYOUT.to_string()),
-        Ok(Some(SqlValue::Text(data))) => Ok(data),
+/// A row's `data` column as text, or why it is no layout.
+///
+/// The column as a `Value` rather than as a `String`. A NULL `data` is not a
+/// read error, it is a row whose payload is not text -- which is the
+/// `type != "string"` arm of the jq -- and asking rusqlite for a String there
+/// reports it as a type error instead, with SQLite's wording rather than ours.
+fn row_text(value: SqlValue) -> Result<String, String> {
+    match value {
+        SqlValue::Text(data) => Ok(data),
         // A BLOB holding the document, which is how the schema the module
         // comment cites declares the column, and what SQLite keeps even in a
         // TEXT column when the writer bound a buffer rather than a string.
@@ -695,11 +855,10 @@ fn document_from_db(path: &Path, revisions: &[String]) -> Result<String, String>
         //
         // Lossy for the same reason `read_stdin` is: a layer name is whatever
         // its author typed, and one bad byte should not empty the envelope.
-        Ok(Some(SqlValue::Blob(bytes))) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        SqlValue::Blob(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
         // A NULL, an integer or a float column. sqlite3 rendered each of those
         // as a JSON non-string, which is the jq's `type != "string"` arm.
-        Ok(Some(_)) => Err(UNREADABLE.to_string()),
-        Err(e) => Err(format!("could not read the Keymapp database: {e}")),
+        _ => Err(UNREADABLE.to_string()),
     }
 }
 
@@ -734,14 +893,18 @@ struct BoardLayer {
     keys: Vec<Key>,
 }
 
-/// What `layout` prints: always these four keys, in this order, as the names
-/// envelope is always its two.
+/// What `layout` prints: always these keys, in this order, as the names
+/// envelope is always its own -- the four it always had, then the header's
+/// PROVENANCE.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 struct Board {
     plugged: bool,
     geometry: String,
     layers: Vec<BoardLayer>,
     error: String,
+    revision: String,
+    matched: bool,
+    source: String,
 }
 
 impl Board {
@@ -815,7 +978,7 @@ fn board_from_layout(data: &str) -> Board {
                 .unwrap_or_default(),
         })
         .collect();
-    Board { plugged: false, geometry, layers, error: String::new() }
+    Board { plugged: false, geometry, layers, ..Board::default() }
 }
 
 /// Whether a ZSA keyboard is on the bus: a device, not an interface, of ZSA's
@@ -831,11 +994,31 @@ fn zsa_plugged(root: &Path) -> bool {
     })
 }
 
-/// What `layout` reads: the database's revision for the keyboards on `root`'s
-/// bus, and whether one is there.
+/// What `layout` reads from the database alone, Oryx not asked: its revision
+/// for the keyboards on `root`'s bus, and whether one is there. The tests'
+/// way in.
+#[cfg(test)]
 fn board_from(path: &Path, root: &Path) -> Board {
-    let mut board = match document_from_db(path, &flashed_revisions(root)) {
-        Ok(data) => board_from_layout(&data),
+    board_found(found_here(path, &flashed(root), None), root)
+}
+
+/// The layout out of what was found, with where it came from, and whether a
+/// ZSA keyboard is on `root`'s bus.
+fn board_found(found: Result<Found, String>, root: &Path) -> Board {
+    let mut board = match found {
+        Ok(found) => {
+            let board = board_from_layout(&found.data);
+            if board.error.is_empty() {
+                Board {
+                    revision: found.revision,
+                    matched: found.matched,
+                    source: found.source.to_string(),
+                    ..board
+                }
+            } else {
+                board
+            }
+        }
         Err(reason) => Board::failed(reason),
     };
     board.plugged = zsa_plugged(root);
@@ -899,7 +1082,7 @@ fn emit_layers(layers: &Layers) -> ExitCode {
     emit::json(layers)
 }
 
-fn cmd_name(args: &Args) -> ExitCode {
+fn cmd_name(args: &Args, oryx: bool) -> ExitCode {
     // No index is layer 0, exactly as an unreadable state file was: `watch`
     // writes that file and `status` reads it with `cat`, so "absent" and "not a
     // number" have always meant the base layer.
@@ -920,36 +1103,65 @@ fn cmd_name(args: &Args) -> ExitCode {
         };
     }
 
-    let layers = layers_here();
+    let layers = layers_here(oryx);
     warn(&layers);
     print_line(&name_at(&layers.names, index))
 }
 
-/// What `names` and `name` read: the database, for the keyboards on the bus.
-fn layers_here() -> Layers {
-    layers_from_db(&db_path(), &flashed_revisions(&usb_root()))
+/// Where Oryx is and where its answers are kept, where it may be asked.
+fn oryx_where(oryx: bool) -> Option<(PathBuf, String, bool)> {
+    oryx.then(|| {
+        let (base, plain_http) = oryx_api::base();
+        (oryx_api::cache_dir(), base, plain_http)
+    })
+}
+
+/// What `names`, `name` and `layout` find, for the keyboards on the bus: the
+/// header's order, Oryx in it where `oryx` says it may be asked.
+fn found_for_bus(oryx: bool) -> Result<Found, String> {
+    let at = oryx_where(oryx);
+    found_here(
+        &db_path(),
+        &flashed(&usb_root()),
+        at.as_ref().map(|(cache, base, plain)| (cache.as_path(), base.as_str(), *plain)),
+    )
+}
+
+/// What `names` and `name` read.
+fn layers_here(oryx: bool) -> Layers {
+    match found_for_bus(oryx) {
+        Ok(found) => layers_of(found),
+        Err(reason) => Layers::failed(reason),
+    }
 }
 
 fn main() -> ExitCode {
     let args = Args::from_env();
 
-    // Only `name` reads a flag, so only `name` accepts one. Declared per verb
-    // rather than as one list: `names --stdin` reads nothing from stdin either
-    // way, and accepting the flag there would let someone believe it did.
+    // Flags are declared per verb rather than as one list: `names --stdin`
+    // reads nothing from stdin either way, and accepting the flag there would
+    // let someone believe it did. `--oryx` is the three that read a layout.
     //
-    // Refusing is safe -- no caller in the tree passes a flag: moonlander.sh
-    // runs it bare and as `name <n>`, jayos-moonlander-osd bare, and the
-    // held-Super panel as `layout`. `--stdin` is the harness and terminal
-    // route, and ignoring it opens Keymapp's database instead of reading the
-    // envelope it was handed, which answers about the wrong keyboard layout
-    // entirely.
-    let known: &[&str] = if args.command_or("names") == "name" { &["stdin"] } else { &[] };
+    // Refusing is safe -- no caller in the tree passes a flag but `--oryx`,
+    // where JayOS's setting is on: moonlander.sh runs it bare and as `name
+    // <n>`, jayos-moonlander-osd bare, and the held-Super panel as `layout`.
+    // `--stdin` is the harness and terminal route, and ignoring it opens
+    // Keymapp's database instead of reading the envelope it was handed, which
+    // answers about the wrong keyboard layout entirely. JAYOS_MOONLANDER_ORYX
+    // asks what `--oryx` asks, and a release before 1.1.0 ignores it, where
+    // it refuses the flag: the variable is the way to ask both.
+    let known: &[&str] = match args.command_or("names") {
+        "name" => &["stdin", "oryx"],
+        "names" | "layout" => &["oryx"],
+        _ => &[],
+    };
     if let Some(code) = args.reject_unknown(known) {
         return code;
     }
+    let oryx = oryx_api::enabled(args.has("oryx"));
 
     match args.command_or("names") {
-        "names" => emit_layers(&layers_here()),
+        "names" => emit_layers(&layers_here(oryx)),
 
         "parse" => match read_stdin() {
             Some(text) => emit_layers(&layers_from_rows(&text)),
@@ -960,13 +1172,13 @@ fn main() -> ExitCode {
             }
         },
 
-        "name" => cmd_name(&args),
+        "name" => cmd_name(&args, oryx),
 
         // Exit zero with `error` filled in, as `names` does and for the same
         // reason: the panel reads the document, and a status would only say
         // the helper ran.
         "layout" => {
-            let board = board_from(&db_path(), &usb_root());
+            let board = board_found(found_for_bus(oryx), &usb_root());
             if !board.error.is_empty() {
                 eprintln!("jayos-keymapp-layers: {}", board.error);
             }
@@ -1118,7 +1330,8 @@ mod tests {
             layers_from_rows(ROWS),
             Layers {
                 names: vec!["Base".into(), "Symbols".into(), "Numbers".into()],
-                error: String::new()
+                error: String::new(),
+                ..Layers::default()
             }
         );
     }
@@ -1696,9 +1909,16 @@ mod tests {
                 ("Lz4bXo", SqlValue::Blob(br#"{"layout": "#.to_vec())),
             ],
         );
+        // The newest good row, which no board named: not the board's own.
         assert_eq!(
             layers_from_db(&path, &[]),
-            Layers { names: vec!["Good".into()], error: "".into() }
+            Layers {
+                names: vec!["Good".into()],
+                error: "".into(),
+                revision: "q8Rm2a".into(),
+                matched: false,
+                source: "keymapp".into()
+            }
         );
         // Named by the keyboard, it is the ordinary failure and not a read
         // error: the row is there and is not a layout.
@@ -1899,12 +2119,19 @@ mod tests {
     #[test]
     fn the_envelope_is_names_then_error() {
         // 50-hardware.sh greps `"names":\s*\[\K[^]]*` and `"error":\s*"\K[^"]*`
-        // out of this. Both keys are always present, and in this order.
+        // out of this. Both keys are always present, and in this order, and
+        // the provenance after them, empty where nothing says where from.
         let text = serde_json::to_string(&layers_from_rows(ROWS)).expect("serialises");
-        assert_eq!(text, r#"{"names":["Base","Symbols","Numbers"],"error":""}"#);
+        assert_eq!(
+            text,
+            r#"{"names":["Base","Symbols","Numbers"],"error":"","revision":"","matched":false,"source":""}"#
+        );
 
         let text = serde_json::to_string(&Layers::failed(UNREADABLE)).expect("serialises");
-        assert_eq!(text, r#"{"names":[],"error":"unreadable layout data"}"#);
+        assert_eq!(
+            text,
+            r#"{"names":[],"error":"unreadable layout data","revision":"","matched":false,"source":""}"#
+        );
     }
 
     // ── the layout, for the held Super ───────────────────────────────────────
@@ -2017,7 +2244,7 @@ mod tests {
         let text = serde_json::to_string(&Board::failed(UNREADABLE)).expect("serialises");
         assert_eq!(
             text,
-            r#"{"plugged":false,"geometry":"","layers":[],"error":"unreadable layout data"}"#
+            r#"{"plugged":false,"geometry":"","layers":[],"error":"unreadable layout data","revision":"","matched":false,"source":""}"#
         );
     }
 
@@ -2086,5 +2313,130 @@ mod tests {
             board_from(&path, &root).layers.into_iter().map(|l| l.title).collect();
         assert_eq!(names, titles);
         assert_eq!(titles[1].chars().count(), MAX_NAME_CHARS);
+    }
+
+    // ── names without Keymapp ────────────────────────────────────────────────
+
+    /// A board running `layout/revision`, as `flashed` reads one.
+    fn board(layout: &str, revision: &str) -> Flashed {
+        Flashed { layout: layout.into(), revision: revision.into(), pid: Some(0x1969) }
+    }
+
+    /// An Oryx cache holding `revision`'s document under `layout`, as
+    /// src/oryx_api.rs keeps one, and the address of a server nobody runs: a
+    /// test that reached the network would answer "could not reach Oryx".
+    fn kept(test: &str, layout: &str, revision: &str, titles: &[&str]) -> PathBuf {
+        let cache = tmpdir(test).join("oryx");
+        fs::create_dir_all(cache.join(layout)).unwrap();
+        fs::write(cache.join(layout).join(format!("{revision}.json")), doc(revision, None, titles))
+            .unwrap();
+        cache
+    }
+    const NOBODY: &str = "http://127.0.0.1:9";
+
+    #[test]
+    fn oryx_names_a_revision_keymapp_does_not_hold() {
+        let path = three_revisions("oryx-names");
+        let cache = kept("oryx-names-cache", "xbJpL", "n3wR3v", &["Home", "Arrows"]);
+        let found =
+            found_here(&path, &[board("xbJpL", "n3wR3v")], Some((&cache, NOBODY, true))).unwrap();
+        assert_eq!(
+            (found.revision.as_str(), found.matched, found.source),
+            ("n3wR3v", true, "oryx")
+        );
+        assert_eq!(
+            layers_of(found),
+            Layers {
+                names: vec!["Home".into(), "Arrows".into()],
+                error: "".into(),
+                revision: "n3wR3v".into(),
+                matched: true,
+                source: "oryx".into()
+            }
+        );
+    }
+
+    #[test]
+    fn keymapps_own_copy_of_the_boards_revision_comes_before_oryx() {
+        let path = three_revisions("oryx-second");
+        let cache = kept("oryx-second-cache", "xbJpL", "q8Rm2a", &["From", "Oryx"]);
+        let found =
+            found_here(&path, &[board("xbJpL", "q8Rm2a")], Some((&cache, NOBODY, true))).unwrap();
+        assert_eq!(
+            (found.revision.as_str(), found.matched, found.source),
+            ("q8Rm2a", true, "keymapp")
+        );
+        assert_eq!(layers_of(found).names, ["Base", "Oldest"]);
+    }
+
+    #[test]
+    fn with_oryx_not_asked_a_kept_answer_is_not_read() {
+        let path = three_revisions("oryx-off");
+        let cache = kept("oryx-off-cache", "xbJpL", "n3wR3v", &["Home"]);
+        let _ = cache;
+        let found = found_here(&path, &[board("xbJpL", "n3wR3v")], None).unwrap();
+        assert_eq!(
+            (found.revision.as_str(), found.matched, found.source),
+            ("Lz4bXo", false, "keymapp")
+        );
+    }
+
+    #[test]
+    fn a_layout_oryx_has_not_falls_to_the_newest_and_then_to_nothing() {
+        let path = three_revisions("oryx-private");
+        let cache = tmpdir("oryx-private-cache").join("oryx");
+        fs::create_dir_all(cache.join("pr1vT")).unwrap();
+        fs::write(
+            cache.join("pr1vT/r3v1s1.miss"),
+            "unknown\nOryx has no public layout pr1vT at revision r3v1s1\n",
+        )
+        .unwrap();
+        let found =
+            found_here(&path, &[board("pr1vT", "r3v1s1")], Some((&cache, NOBODY, true))).unwrap();
+        assert_eq!(
+            (found.revision.as_str(), found.matched, found.source),
+            ("Lz4bXo", false, "keymapp")
+        );
+        let none = tmpdir("oryx-private-nodb").join("absent.sqlite3");
+        let why = found_here(&none, &[board("pr1vT", "r3v1s1")], Some((&cache, NOBODY, true)))
+            .unwrap_err();
+        assert_eq!(
+            why,
+            format!("{NO_DATABASE}; and Oryx: Oryx has no public layout pr1vT at revision r3v1s1")
+        );
+        assert_eq!(
+            found_here(&none, &[], Some((&cache, NOBODY, true))).unwrap_err(),
+            NO_DATABASE,
+            "no board: Oryx not asked"
+        );
+    }
+
+    #[test]
+    fn a_serial_and_product_id_say_what_oryx_is_asked() {
+        let root = bus(
+            "flashed-pid",
+            &[("1-4", "3297", Some("xbJpL/n3wR3v")), ("1-5", "3297", Some("x"))],
+        );
+        fs::write(root.join("sys/bus/usb/devices/1-4/idProduct"), "1972\n").unwrap();
+        assert_eq!(
+            flashed(&root),
+            vec![Flashed { layout: "xbJpL".into(), revision: "n3wR3v".into(), pid: Some(0x1972) }]
+        );
+    }
+
+    #[test]
+    fn the_layout_says_where_it_came_from() {
+        let path = three_revisions("layout-provenance");
+        let root = bus("layout-provenance-bus", &[("1-4", "3297", Some("xbJpL/cW9nTe"))]);
+        let board = board_from(&path, &root);
+        assert_eq!(
+            (board.revision.as_str(), board.matched, board.source.as_str()),
+            ("cW9nTe", true, "keymapp")
+        );
+        let text = serde_json::to_string(&board).unwrap();
+        assert!(
+            text.ends_with(r#","error":"","revision":"cW9nTe","matched":true,"source":"keymapp"}"#),
+            "{text}"
+        );
     }
 }

@@ -10,5 +10,6 @@
 pub mod control;
 pub mod hidraw;
 pub mod oryx;
+pub mod oryx_api;
 pub mod session;
 pub mod support;

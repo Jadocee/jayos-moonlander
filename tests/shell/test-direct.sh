@@ -267,9 +267,11 @@ popup_is() { grep -qxF -- "$1" "$POPUPS"; }
 RBIN="$WORK/bin"; mkdir -p "$RBIN"
 ln -sf "$REAL" "$RBIN/jayos-moonlander-osd"
 # `name <n>` answers one name, as the real helper does; anything else, the
-# envelope the daemon reads.
-printf '#!/usr/bin/env bash\nif [[ "${1:-}" == name ]]; then case "${2:-}" in 0) echo Base ;; 1) echo Symbols ;; 2) echo Media ;; *) echo ;; esac; exit 0; fi\necho %q\n' \
-    '{"names":["Base","Symbols","Media"],"error":""}' > "$RBIN/jayos-keymapp-layers"
+# envelope the daemon reads, having written down whether it was asked to read
+# Oryx too.
+ORYX_SEEN="$WORK/oryx-seen"
+printf '#!/usr/bin/env bash\nif [[ "${1:-}" == name ]]; then case "${2:-}" in 0) echo Base ;; 1) echo Symbols ;; 2) echo Media ;; *) echo ;; esac; exit 0; fi\necho "${JAYOS_MOONLANDER_ORYX:-unset}" > %q\necho %q\n' \
+    "$ORYX_SEEN" '{"names":["Base","Symbols","Media"],"error":""}' > "$RBIN/jayos-keymapp-layers"
 chmod +x "$RBIN/jayos-keymapp-layers"
 
 daemon_env() {
@@ -279,7 +281,7 @@ daemon_env() {
 }
 start() {
     rm -f "$RUN/status" "$RUN/pid" "$RUN/layer"
-    daemon_env "$RBIN/jayos-moonlander-osd" >/dev/null 2>"$WORK/daemon.err" </dev/null &
+    daemon_env "$RBIN/jayos-moonlander-osd" "$@" >/dev/null 2>"$WORK/daemon.err" </dev/null &
     KIDS+=("$!")
     wait_for 3 test -s "$RUN/pid"
 }
@@ -570,6 +572,20 @@ check "with the handshake" "00 01 fe" "$(codes)"
 check "and the commands" "[0]" "$(ask layer 1 | tail -1)"
 stop
 TRANSPORT=direct
+
+# ── Oryx, asked for ──────────────────────────────────────────────────────────
+step "--oryx: the daemon hands the opt-in to the names' helper"
+
+rm -f "$ORYX_SEEN"
+start
+wait_for 4 test -s "$ORYX_SEEN" || true
+check "without it, the helper is not asked to read Oryx" "unset" "$(cat "$ORYX_SEEN" 2>/dev/null)"
+stop
+rm -f "$ORYX_SEEN"
+start --oryx
+wait_for 4 test -s "$ORYX_SEEN" || true
+check "with it, the helper is asked to, as JAYOS_MOONLANDER_ORYX asks it" "1" "$(cat "$ORYX_SEEN" 2>/dev/null)"
+stop
 
 # ── the probe ────────────────────────────────────────────────────────────────
 step "the probe says what it hears, and nothing of a keystroke"
