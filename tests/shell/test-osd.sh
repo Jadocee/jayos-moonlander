@@ -18,6 +18,12 @@
 # USB tree under QS_USB_ROOT, a fake Keymapp speaking HTTP/2 and gRPC on a
 # Unix socket, and an osd.sh that writes down what it is asked to show.
 #
+# KEYMAPP'S API, BY NAME. Every daemon here runs with
+# JAYOS_MOONLANDER_TRANSPORT=keymapp, the daemon before 1.1.0: under the
+# default, auto, a Keymapp that stops answering hands the layer to the
+# board's own connection, which this fake bus has none of.
+# tests/shell/test-direct.sh runs that connection, and auto between the two.
+#
 # JAYOS_MOONLANDER_BIN_DIR is where the build is, target/release unless set
 # (tools/check.sh points it at target/debug).
 
@@ -190,7 +196,7 @@ real() {
     local pid
     case "$1" in
         start)
-            env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" QS_PKG_BIN_DIR="$RBIN" \
+            env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" JAYOS_MOONLANDER_TRANSPORT=keymapp QS_PKG_BIN_DIR="$RBIN" \
                 QS_SCRIPTS_DIR="$SCR" QS_USB_ROOT="$ROOT" KEYMAPP_SOCKET="$SOCK" "${DAEMON_ENV[@]}" \
                 "$RBIN/jayos-moonlander-osd" >/dev/null 2>&1 </dev/null &
             KIDS+=("$!")
@@ -357,7 +363,7 @@ check "and status agrees" "stopped" "$(real status)"
 # nothing did.
 rm -f "$RUN/status" "$RUN/pid" "$RUN/layer"
 set_layer 1
-OUT=$(env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" QS_PKG_BIN_DIR="$RBIN" \
+OUT=$(env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" JAYOS_MOONLANDER_TRANSPORT=keymapp QS_PKG_BIN_DIR="$RBIN" \
     QS_SCRIPTS_DIR="$SCR" QS_USB_ROOT="$ROOT" KEYMAPP_SOCKET="$SOCK" \
     timeout 1.5 "$REAL" --probe 2>&1 </dev/null)
 has   "probe: it watches the bus for hotplug" "$OUT" "^watching $ROOT/dev/bus/usb for hotplug$"
@@ -370,7 +376,7 @@ rm -rf "$ROOT/dev"
 : > "$POPUPS"; rm -f "$RUN/status" "$RUN/pid"
 check "started where inotify has nothing to watch" "started" "$(real start)"
 wait_for 3 status_has "plugged in" || true
-OUT=$(env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" QS_USB_ROOT="$ROOT" \
+OUT=$(env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" JAYOS_MOONLANDER_TRANSPORT=keymapp QS_USB_ROOT="$ROOT" \
     KEYMAPP_SOCKET="$SOCK" timeout 0.5 "$REAL" --probe 2>&1 </dev/null)
 has   "and its probe says it reads the bus instead" "$OUT" "^cannot watch $ROOT/dev/bus/usb; reading the bus every 2s$"
 rm -rf "$DEV/1-4"

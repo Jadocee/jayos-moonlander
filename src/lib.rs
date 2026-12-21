@@ -7,5 +7,8 @@
 //! library is what they share: `support`, and `oryx`, the board's own
 //! protocol.
 
+pub mod control;
+pub mod hidraw;
 pub mod oryx;
+pub mod session;
 pub mod support;
