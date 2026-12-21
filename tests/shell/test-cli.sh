@@ -127,6 +127,7 @@ case "\$args" in
         [[ -n "\$a" ]] && printf '%s\n' "\$a"
         exit 0 ;;
     "set-layer --index "[0-9]*|"set-rgb-all --color #"??????" --sustain 0"|restore-rgb-leds|connect-any|"connect --index "[0-9]*|disconnect|\
+"set-rgb --led "[0-9]*" --color #"??????" --sustain 0"|"set-status-led --led "[0-5]" --sustain 0"|"set-status-led --led "[0-5]" --off --sustain 0"|restore-status-leds|\
 "increase-brightness --steps "[0-9]*|"decrease-brightness --steps "[0-9]*)
         [[ -n "\${KFAIL:-}" ]] && { echo "Keymapp socket not found" >&2; exit 1; }
         [[ -n "\${KHANG:-}" ]] && exec sleep 60
@@ -178,10 +179,12 @@ CHOSEN="$WORK/home/.local/state/jayos-moonlander/keyboard"
 kb() { printf '{"keymapp_version":"1.3.4","kontroll_version":"1.0.3","keyboard":%s}' "$1"; }
 
 printf '%s' "$(kb '{"friendly_name":"Moonlander MK1","firmware_version":"x","current_layer":1}')" > "$KANSWER"
-check "status: the live layer and its name, and Keymapp's API, which answered" \
-    '{"available":true,"connected":true,"keyboard":"Moonlander MK1","layer":1,"layerName":"Symbols","keymappApi":true}' "$(ml status)"
+# 1.0.1's keys first, in 1.0.1's order, since JayOS reads them; then the
+# transport, the serial and the protocol, which 1.1.0 adds.
+check "status: the live layer and its name, Keymapp's API, which answered, and kontroll 1's way and serial" \
+    '{"available":true,"connected":true,"keyboard":"Moonlander MK1","layer":1,"layerName":"Symbols","keymappApi":true,"transport":"keymapp","firmware":"x","protocol":null}' "$(ml status)"
 check "asked as status --json, once" "status --json" "$(calls)"
-check "and status is what no verb means" '{"available":true,"connected":true,"keyboard":"Moonlander MK1","layer":1,"layerName":"Symbols","keymappApi":true}' "$(ml)"
+check "and status is what no verb means" '{"available":true,"connected":true,"keyboard":"Moonlander MK1","layer":1,"layerName":"Symbols","keymappApi":true,"transport":"keymapp","firmware":"x","protocol":null}' "$(ml)"
 calls >/dev/null
 ml layer 2 >/dev/null; ml color '#89b4fa' >/dev/null; calls >/dev/null
 check "with no board chosen, an answered status and a set ask kontroll nothing more, its version included" \
@@ -306,6 +309,28 @@ done
 KFAIL=1 ml color '#89b4fa' >/dev/null; ST=$?; calls >/dev/null
 check "a colour kontroll fails to set is a failure" "1" "$ST"
 
+# The verbs 1.1.0 adds, with no daemon to ask: kontroll's own commands.
+check "key-color: a set-rgb a key, by kontroll's index, which is Oryx's" \
+    "0|set-rgb --led 1 --color #ff0000 --sustain 0|set-rgb --led 71 --color #00ff00 --sustain 0" \
+    "$(ml key-color '1=#ff0000' 71=00ff00; echo $?)|$(calls | paste -sd'|')"
+for bad_pairs in "" "1" "1=#12345g" "x=#ff0000" "1=#ff0000 --stdin" "1000=#ff0000"; do
+    # shellcheck disable=SC2086
+    ml key-color $bad_pairs >/dev/null; ST=$?
+    check "key-color '$bad_pairs': refused, nothing asked" "1|" "$ST|$(calls)"
+done
+check "status-led 2 on, held" "0|set-status-led --led 2 --sustain 0" "$(ml status-led 2 on; echo $?)|$(calls)"
+check "status-led 5 off" "0|set-status-led --led 5 --off --sustain 0" "$(ml status-led 5 off; echo $?)|$(calls)"
+check "status-led restore: kontroll's restore-status-leds" "0|restore-status-leds" "$(ml status-led restore; echo $?)|$(calls)"
+for bad_led in "6 on" "2" "2 dim" "" "-1 on"; do
+    # shellcheck disable=SC2086
+    ml status-led $bad_led >/dev/null; ST=$?
+    check "status-led '$bad_led': refused, nothing asked" "1|" "$ST|$(calls)"
+done
+ERR=$(ml_err unset-layer 2); ST=$?
+check "unset-layer 2 with no daemon: refused, since kontroll has no command for it, and kontroll not asked" \
+    "1|unset-layer 2 needs jayos-moonlander-osd's own connection to the board: kontroll has no command for it|" \
+    "$ST|$ERR|$(calls)"
+
 ml sideways >/dev/null; ST=$?
 check "any other verb: refused, nothing asked" "1|" "$ST|$(calls)"
 check "version: VERSION's" "$(cat "$ROOT/VERSION")" "$(ml version)"
@@ -334,8 +359,8 @@ KVERSION=2.0.0
 v2kb() { printf '{\n  "kontroll_version": "2.0.0",\n  "keyboard": %s\n}' "$1"; }
 printf '%s' "$(v2kb '{"friendly_name":"Moonlander MK1","transport":"Usb","firmware_version":"x","current_layer":1,"protocol_version":1}')" > "$KANSWER"
 : > "$VLOG"
-check "status: the layer and its name, and no Keymapp API where its socket is not" \
-    '{"available":true,"connected":true,"keyboard":"Moonlander MK1","layer":1,"layerName":"Symbols","keymappApi":false}' \
+check "status: the layer and its name, no Keymapp API where its socket is not, and kontroll 2's protocol" \
+    '{"available":true,"connected":true,"keyboard":"Moonlander MK1","layer":1,"layerName":"Symbols","keymappApi":false,"transport":"kontroll","firmware":"x","protocol":1}' \
     "$(ml status)"
 check "asked as status --json, once, and its version not asked" "status --json|0" "$(calls)|$(asked_version)"
 printf '%s' "$(v2kb '{"friendly_name":"Moonlander MK1","transport":"Usb","firmware_version":"x","current_layer":null,"protocol_version":null}')" > "$KANSWER"
@@ -383,6 +408,10 @@ ml color restore >/dev/null
 check "color restore: the same board" "list|--keyboard 1 restore-rgb-leds" "$(calls | paste -sd'|')"
 ml brightness up 2 >/dev/null
 check "brightness: the same board" "list|--keyboard 1 increase-brightness --steps 2" "$(calls | paste -sd'|')"
+ml key-color '3=#010203' >/dev/null
+check "key-color: the same board" "list|--keyboard 1 set-rgb --led 3 --color #010203 --sustain 0" "$(calls | paste -sd'|')"
+ml status-led 0 off >/dev/null
+check "status-led: the same board" "list|--keyboard 1 set-status-led --led 0 --off --sustain 0" "$(calls | paste -sd'|')"
 ml status >/dev/null
 check "status: the same board" "list|--keyboard 1 status --json" "$(calls | paste -sd'|')"
 printf '0: Voyager (USB)\n1: Moonlander MK1 (USB)\n' > "$KLIST"
@@ -407,6 +436,124 @@ check "layer-names: the helper's envelope" '{"names":["Base","Symbols","Media"],
 OUT=$(env -i HOME="$WORK/home" PATH="$FAKE:$SYSBIN" QS_PKG_BIN_DIR="$WORK/nowhere" bash "$CLI" layer-names 2>/dev/null); ST=$?
 check "and with the helper missing, the same envelope saying so, and 0" \
     '{"names":[],"error":"jayos-keymapp-layers is not installed"}|0' "$OUT|$ST"
+
+# ── the daemon's connection, first ───────────────────────────────────────────
+step "every verb that sets something asks jayos-moonlander-osd first, and kontroll only where it says not mine"
+
+# The built daemon's client, `jayos-moonlander-osd ask`, which the command
+# runs, against a fake daemon: python3 on the socket the client looks for,
+# writing down each request and answering by rules a case writes -- a request
+# that begins as a rule's first field gets that rule's answer, and anything
+# else {"ok":true}. The real daemon's side is tests/shell/test-direct.sh's.
+DBIN="${JAYOS_MOONLANDER_BIN_DIR:-$ROOT/target/release}/jayos-moonlander-osd"
+if [[ ! -x "$DBIN" ]] || ! command -v python3 >/dev/null 2>&1; then
+    skip "the verbs over the daemon's socket not exercised: no built jayos-moonlander-osd, or no python3, to play it"
+else
+    DRUN="$WORK/run"
+    DLOG="$WORK/daemon.log"; RULES="$WORK/daemon.rules"; : > "$DLOG"; : > "$RULES"
+    cat > "$WORK/daemon.py" <<'PY'
+import os, socket, sys
+path, log_path, rules_path = sys.argv[1:4]
+os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+if os.path.exists(path):
+    os.unlink(path)
+server = socket.socket(socket.AF_UNIX)
+server.bind(path)
+server.listen(8)
+while True:
+    conn, _ = server.accept()
+    try:
+        conn.settimeout(2)
+        data = b""
+        while b"\n" not in data:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        line = data.split(b"\n")[0].decode()
+        with open(log_path, "a") as log:
+            log.write(line + "\n")
+        reply = '{"ok":true}'
+        for rule in open(rules_path).read().splitlines():
+            prefix, _, answer = rule.partition("\t")
+            if line == prefix or line.startswith(prefix + " "):
+                reply = answer
+                break
+        conn.sendall((reply + "\n").encode())
+    except Exception:
+        pass
+    finally:
+        conn.close()
+PY
+    python3 -I "$WORK/daemon.py" "$DRUN/jayos-moonlander/board.sock" "$DLOG" "$RULES" >/dev/null 2>&1 &
+    DAEMON_PID=$!
+    for _ in $(seq 30); do [[ -S "$DRUN/jayos-moonlander/board.sock" ]] && break; sleep 0.1; done
+    ln -sf "$DBIN" "$FAKE/jayos-moonlander-osd"
+    rules() { printf '%s\n' "$@" > "$RULES"; }
+    asked() { cat "$DLOG"; : > "$DLOG"; }
+    dml() {
+        env -i HOME="$WORK/home" PATH="$FAKE:$SYSBIN" QS_PKG_BIN_DIR="$FAKE" XDG_RUNTIME_DIR="$DRUN" \
+            ${NO_KONTROLL:+PATH=$FAKE/nokontroll:$SYSBIN} bash "$CLI" "$@" 2>&1
+        echo "[$?]"
+    }
+    READY='{"ok":true,"transport":"direct","state":"ready","board":"Moonlander Mark I","firmware":"xbJpL/q8Rm2a","protocol":6,"layer":1,"why":""}'
+    printf '%s' "$(kb '{"friendly_name":"Moonlander MK1","firmware_version":"x","current_layer":1}')" > "$KANSWER"
+    calls >/dev/null; : > "$DLOG"
+
+    rules "status	$READY"
+    check "status: the daemon's board, layer, serial and protocol, and kontroll not asked" \
+        '{"available":true,"connected":true,"keyboard":"Moonlander Mark I","layer":1,"layerName":"Symbols","keymappApi":false,"transport":"direct","firmware":"xbJpL/q8Rm2a","protocol":6}|[0]|status|' \
+        "$(dml status | paste -sd'|')|$(asked)|$(calls)"
+    rules 'status	{"ok":true,"transport":"direct","state":"ready","board":"Moonlander Mark I","firmware":"xbJpL/q8Rm2a","protocol":4,"layer":null,"why":"the board says its layer when it next changes"}'
+    check "a board that has not said its layer: null, and no name" "null||4" \
+        "$(dml status | head -1 | jq -r '"\(.layer)|\(.layerName)|\(.protocol)"')"
+    asked >/dev/null
+    mkdir -p "$FAKE/nokontroll"
+    rules 'status	{"ok":true,"transport":"direct","state":"down","board":null,"firmware":null,"protocol":null,"layer":null,"why":"Keymapp has the board"}'
+    check "the daemon's connection down and no kontroll: its reason, and its way" \
+        '{"available":false,"reason":"Keymapp has the board","transport":"direct"}|[0]' \
+        "$(NO_KONTROLL=1 dml status | paste -sd'|')"
+    check "the same with kontroll there: kontroll asked, as before" "keymapp|status --json" \
+        "$(dml status | head -1 | jq -r .transport)|$(calls)"
+    rules 'status	{"ok":true,"transport":"keymapp","state":"ready","board":"Moonlander MK1","firmware":"x","protocol":null,"layer":1,"why":""}'
+    check "a daemon reading Keymapp's API: kontroll asked, as before" "keymapp|status --json" \
+        "$(dml status | head -1 | jq -r .transport)|$(calls)"
+    asked >/dev/null
+
+    rules "status	$READY"
+    check "list with no kontroll: the daemon's board" '[{"index":0,"name":"Moonlander Mark I","connected":true}]|[0]' \
+        "$(NO_KONTROLL=1 dml list | paste -sd'|')"
+    asked >/dev/null
+    check "layer 2: one request, and kontroll not asked" "[0]|layer 2|" "$(dml layer 2 | tail -1)|$(asked)|$(calls)"
+    check "layer 007: in base 10" "layer 7" "$(dml layer 007 >/dev/null; asked)"
+    check "unset-layer 2: the firmware's layer_off, by the daemon" "[0]|unset-layer 2|" \
+        "$(dml unset-layer 2 | tail -1)|$(asked)|$(calls)"
+    check "unset-layer: the layer the board is on, which the daemon knows" "[0]|unset-layer" \
+        "$(dml unset-layer | tail -1)|$(asked)"
+    check "color: said as ever" "#112233|[0]|color #112233|" "$(dml color 112233 | paste -sd'|')|$(asked)|$(calls)"
+    check "color restore" "[0]|color restore" "$(dml color restore | tail -1)|$(asked)"
+    check "key-color: every key in one request" "[0]|key-color 1=#ff0000 71=#00ff00|" \
+        "$(dml key-color '1=#ff0000' 71=00ff00 | tail -1)|$(asked)|$(calls)"
+    check "status-led 2 on, and restore" "[0]|[0]|status-led 2 on|status-led restore" \
+        "$(dml status-led 2 on | tail -1)|$(dml status-led restore | tail -1)|$(asked | paste -sd'|')"
+    check "brightness down 3" "[0]|brightness down 3" "$(dml brightness down 3 | tail -1)|$(asked)"
+    rules 'color	{"ok":false,"error":"the board'"'"'s firmware has no RGB lighting to control"}'
+    check "a command the board refused: its words, 1, and kontroll not asked" \
+        "the board's firmware has no RGB lighting to control|[1]|color #445566|" \
+        "$(dml color '#445566' | paste -sd'|')|$(asked)|$(calls)"
+    rules 'layer	{"ok":false,"fallback":true,"error":"this daemon reads the board through Keymapp'"'"'s API"}'
+    check "a command the daemon says is not its: kontroll's, as before" "[0]|layer 2|set-layer --index 2" \
+        "$(dml layer 2 | tail -1)|$(asked)|$(calls)"
+    rules
+    printf '0: Moonlander MK1 (connected)\n1: Voyager \n' > "$KLIST"
+    dml connect 1 >/dev/null; calls >/dev/null; asked >/dev/null
+    check "a board chosen with connect: kontroll, and the daemon not asked" "[0]||list|connect --index 1|set-layer --index 3" \
+        "$(dml layer 3 | tail -1)|$(asked)|$(calls | paste -sd'|')"
+    dml connect >/dev/null; calls >/dev/null
+    kill "$DAEMON_PID" 2>/dev/null; wait "$DAEMON_PID" 2>/dev/null
+    check "no daemon listening: kontroll, as before" "[0]|set-layer --index 2" "$(dml layer 2 | tail -1)|$(calls)"
+    rm -f "$FAKE/jayos-moonlander-osd"
+fi
 
 # ── which udev rule lets you open a ZSA keyboard ─────────────────────────────
 step "access says what the udev rules grant, not only that one names 3297"

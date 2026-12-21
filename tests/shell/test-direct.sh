@@ -266,7 +266,10 @@ popup_is() { grep -qxF -- "$1" "$POPUPS"; }
 # The layer names' helper, a stand-in, beside the daemon as the package puts it.
 RBIN="$WORK/bin"; mkdir -p "$RBIN"
 ln -sf "$REAL" "$RBIN/jayos-moonlander-osd"
-printf '#!/usr/bin/env bash\necho %q\n' '{"names":["Base","Symbols","Media"],"error":""}' > "$RBIN/jayos-keymapp-layers"
+# `name <n>` answers one name, as the real helper does; anything else, the
+# envelope the daemon reads.
+printf '#!/usr/bin/env bash\nif [[ "${1:-}" == name ]]; then case "${2:-}" in 0) echo Base ;; 1) echo Symbols ;; 2) echo Media ;; *) echo ;; esac; exit 0; fi\necho %q\n' \
+    '{"names":["Base","Symbols","Media"],"error":""}' > "$RBIN/jayos-keymapp-layers"
 chmod +x "$RBIN/jayos-keymapp-layers"
 
 daemon_env() {
@@ -397,6 +400,36 @@ check "a board whose firmware has no RGB lighting: said in words" \
 board mode rgb-ok
 check "a request that is none: refused" "[1]" "$(ask sideways | tail -1)"
 sent >/dev/null
+
+# ── the command, the whole way ───────────────────────────────────────────────
+step "jayos-moonlander, the command, through the daemon to the board, with no kontroll on the machine"
+
+# The command as JayOS runs it, from beside the daemon, under a PATH of this
+# machine's commands with no kontroll: what it does here, the daemon did.
+cli() {
+    env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" QS_PKG_BIN_DIR="$RBIN" \
+        QS_USB_ROOT="$ROOT" KEYMAPP_SOCKET="$WORK/keymapp.sock" bash "$REPO/src/jayos-moonlander" "$@" 2>&1
+    echo "[$?]"
+}
+if command -v kontroll >/dev/null 2>&1 && [[ "$(command -v kontroll)" == /usr/bin/* || "$(command -v kontroll)" == /bin/* ]]; then
+    skip "the command with no kontroll not exercised: this machine has one in /usr/bin"
+else
+    sent >/dev/null
+    OUT=$(cli status)
+    check "status: from the daemon, the layer named by the package's helper" \
+        "direct|true|0|Base|xbJpL/q8Rm2a|6|[0]" \
+        "$(head -1 <<< "$OUT" | jq -r '"\(.transport)|\(.available)|\(.layer)|\(.layerName)|\(.firmware)|\(.protocol)"')|$(tail -1 <<< "$OUT")"
+    check "key-color: one request, the keys at their LEDs" "[0]|06 05 ff 00 00|06 44 00 ff 00" \
+        "$(cli key-color '1=#ff0000' '71=#00ff00' | tail -1)|$(sent | grep '^06' | paste -sd'|')"
+    check "unset-layer 1: the layer the board is on, off" "[0]|04 00 01" \
+        "$(cli unset-layer 1 | tail -1)|$(sent | grep '^04' | cut -d' ' -f1-3)"
+    check "status-led 4 on" "[0]|07 04 01" "$(cli status-led 4 on | tail -1)|$(sent | grep '^07' | cut -d' ' -f1-3)"
+    check "color, said as ever" "#abcdef|[0]|09 ab cd ef" \
+        "$(cli color abcdef | paste -sd'|')|$(sent | grep '^09' | cut -d' ' -f1-4)"
+    check "list: the daemon's board" '[{"index":0,"name":"Moonlander Mark I","connected":true}]|[0]' \
+        "$(cli list | paste -sd'|')"
+    sent >/dev/null
+fi
 
 # ── pairing again ────────────────────────────────────────────────────────────
 step "pairing again, as after the machine slept"
