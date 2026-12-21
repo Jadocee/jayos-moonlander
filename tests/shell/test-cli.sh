@@ -412,9 +412,10 @@ check "and with the helper missing, the same envelope saying so, and 0" \
 step "access says what the udev rules grant, not only that one names 3297"
 
 # JayOS's doctor asked whether any rule named ZSA's vendor id, and so said
-# "present" over zsa-udev's, which Keymapp's AUR package brings and which give
-# the keyboard to a plugdev group Arch does not create. The rules below are
-# written here, in the shapes those take: no file of zsa-udev's is copied.
+# "present" over a rule that grants nothing. The rules below are written here,
+# in the shapes such rules take -- a group, a mode, an ENV alone, uaccess --
+# and one in the shape of Arch's zsa-udev's 50-oryx.rules: no file of
+# zsa-udev's is copied.
 UD="$WORK/udev"; mkdir -p "$UD/etc" "$UD/lib" "$WORK/zsabus/sys/bus/usb/devices"
 access() {
     env -i HOME="$WORK/home" PATH="${ACCESS_PATH:-$SYSBIN}" \
@@ -449,6 +450,15 @@ printf 'SUBSYSTEMS=="usb", ATTRS{idVendor}=="3297", MODE:="0666"\n' > "$UD/lib/6
 check "a mode that opens it to every account: ok" "ok: 60-wide.rules opens it to every account on the machine|[0]" \
     "$(access | paste -sd'|')"
 rm -f "$UD/lib/60-wide.rules"
+# Arch's zsa-udev installs wally's 50-oryx.rules, whose 3297 line tags the
+# raw HID node uaccess: a rule that opens the board, whatever this package
+# once said of it. The earlier file is put back after, for the rows below.
+cp "$UD/lib/50-oryx.rules" "$WORK/50-oryx.rules.kept"
+printf '# Rules for Oryx web flashing and live training\nSUBSYSTEM=="hidraw", ATTRS{idVendor}=="3297", TAG+="uaccess"\n' \
+    > "$UD/lib/50-oryx.rules"
+check "zsa-udev's 50-oryx.rules, in its shape: ok, to whoever is at the machine" \
+    "ok: 50-oryx.rules opens it to whoever is at the machine|[0]" "$(access | paste -sd'|')"
+mv -f "$WORK/50-oryx.rules.kept" "$UD/lib/50-oryx.rules"
 cp "$RULE" "$UD/lib/"
 check "the rule this package ships: ok, to whoever is at the machine" \
     "ok: 70-zsa-uaccess.rules opens it to whoever is at the machine|[0]" "$(access | paste -sd'|')"

@@ -505,15 +505,15 @@ case "${1:-status}" in
         # machine with the package this answers `ok` unless a file of the same
         # name in an earlier directory masks it with one that opens nothing.
         #
-        # WHY NOT "A RULE NAMES 3297". That is what JayOS's doctor asked, and
-        # it said "present" over the rules Keymapp's own AUR package brings:
-        # zsa-keymapp-bin depends on zsa-udev, whose rules give the keyboard to
-        # the group plugdev -- which Arch does not create, so they open it to
-        # nobody, and Keymapp could not open a keyboard the doctor called
-        # reachable. A rule counts here for what it grants: uaccess, a mode
-        # that opens it to every account, or a group that exists and the
-        # person is in. Read from the AUR's files on 2026-10-21; no real
-        # Keymapp has been run against either rule.
+        # WHY NOT "A RULE NAMES 3297". That is what JayOS's doctor asked, and a
+        # rule can name ZSA's vendor id and open nothing: one that only sets
+        # an ENV, or one that gives the keyboard to a group the machine does
+        # not have or the person is not in -- and the doctor called such a
+        # keyboard reachable. A rule counts here for what it grants: uaccess,
+        # a mode that opens it to every account, or a group that exists and
+        # the person is in. Arch's zsa-udev, which Keymapp's AUR package
+        # brings, grants uaccess (share/udev/70-zsa-uaccess.rules says what
+        # its rules say); no real Keymapp has been run against any rule.
         #
         # udev reads /etc, /run, /usr/local/lib and /usr/lib, and a file masks
         # one of the same basename in a later directory, so the first of a

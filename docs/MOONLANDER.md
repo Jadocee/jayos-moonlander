@@ -95,10 +95,13 @@ kontroll's source at its tags 1.0.4 and v2.0.0.
   the board.
 - **`access` counts a rule for what it grants**, not for naming ZSA's vendor
   id: uaccess, a mode that opens the node to every account, or a group that
-  exists and the person is in. Keymapp's AUR package brings zsa-udev, whose
-  rules give the board to a plugdev group Arch does not create, and JayOS's
-  doctor once called that reachable. udev's four directories are read in its
-  order, a file masking one of the same basename later, as udev does.
+  exists and the person is in. A rule can name ZSA's vendor id and grant
+  nothing -- an ENV alone, or a group the machine lacks or the person is not
+  in -- and JayOS's doctor once called such a board reachable. udev's four
+  directories are read in its order, a file masking one of the same basename
+  later, as udev does. This page and the rule's comment said until 1.1.0 that
+  Arch's zsa-udev gave the board to a plugdev group; its rules, wally's at
+  bceec97, tag it uaccess (*The rule*, below).
 
 ## The rule
 
@@ -179,7 +182,7 @@ through `tools/check.sh`, which exits 0:
 - `tests/shell/test-cli.sh`, 96 assertions: every verb against a stand-in
   kontroll that records what it is asked and refuses what kontroll refuses,
   once as 1.0.4 and once as 2.0.0, and `access` over rules written there in
-  the shapes zsa-udev's take. Every case runs under a PATH of the machine's
+  the shapes such rules take. Every case runs under a PATH of the machine's
   own commands without kontroll and keymapp, so the suite answers the same
   where both are installed: run on 2026-12-04 with a kontroll and a Keymapp
   that record every call put into `/usr/bin` through an overlay, as root and
