@@ -28,7 +28,8 @@ changes to tracked files, a `VERSION` that is not `MAJOR.MINOR.PATCH` or not
 newer than the newest release, a commit already released, a commit whose
 `tools/check.sh` does not pass -- run in a worktree of the commit itself,
 since this repository has no CI and that check, the daemon's tests against a
-fake Keymapp among it, is the gate a release stands on -- signing that is not
+fake Keymapp and a fake board among it, is the gate a release stands on --
+signing that is not
 SSH, no signing key, and a `.github/allowed_signers` on `origin/main` with no
 key in it. The releases it counts are origin's tags, not the clone's: a tag
 made in a clone and never pushed is no release. After the tag is made it is

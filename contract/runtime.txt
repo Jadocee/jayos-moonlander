@@ -1,13 +1,17 @@
-# The files jayos-moonlander-osd writes and reads, and the one program of the
-# desktop's it runs, one a line as <kind> <path>. Written by hand: JayOS's
-# lock screen, held-Super panel, overlay, doctor and moonlander-osd.sh read
-# the daemon's files, and its moonlander.sh writes the note the daemon reads.
-# $RUN is $XDG_RUNTIME_DIR/quickshell, resolved as JayOS's paths.sh resolves
-# it; $SCRIPTS is JayOS's script directory, $QS_SCRIPTS_DIR or
-# ~/.config/common/scripts. tests/shell/test-osd.sh holds the daemon to each
-# line.
+# The files jayos-moonlander-osd writes and reads, the socket it serves, and
+# the one program of the desktop's it runs, one a line as <kind> <path>.
+# Written by hand: JayOS's lock screen, held-Super panel, overlay, doctor and
+# moonlander-osd.sh read the daemon's files, its moonlander.sh writes the
+# note the daemon reads, and this package's jayos-moonlander asks the socket.
+# $RUNTIME is $XDG_RUNTIME_DIR, resolved as JayOS's paths.sh resolves it, and
+# $RUN is $RUNTIME/quickshell; $SCRIPTS is JayOS's script directory,
+# $QS_SCRIPTS_DIR or ~/.config/common/scripts. The socket is 0600 in a
+# directory of 0700, and answers only its own account; its requests are
+# src/control.rs's. tests/shell/test-osd.sh and tests/shell/test-direct.sh
+# hold the daemon to each line.
 writes $RUN/moonlander-osd/pid
 writes $RUN/moonlander-osd/status
 writes $RUN/moonlander-osd/layer
 reads $RUN/moonlander/announced
+serves $RUNTIME/jayos-moonlander/board.sock
 runs $SCRIPTS/osd.sh show <icon> <message> "" "" <milliseconds>

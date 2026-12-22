@@ -34,10 +34,161 @@ shell's IPC; and `setup` and `setup-state`. It hands every verb listed in
 `contract/verbs.txt` on to `/usr/bin/jayos-moonlander`, and starts
 `/usr/bin/jayos-moonlander-osd` through its own daemon lifecycle.
 
+1.1.0 added what was never JayOS's: the board's own connection,
+`src/oryx.rs`, `src/hidraw.rs`, `src/session.rs` and `src/control.rs`, and
+names from Oryx's public API, `src/oryx_api.rs`. The next section and *Names
+without Keymapp* are their account.
+
+## The board's own connection
+
+Until 1.1.0 the layer came from Keymapp's API alone, which is off until it is
+switched on in Keymapp's settings, and every command went through kontroll.
+A board run without Keymapp had no layer popups at all. Now
+`jayos-moonlander-osd` speaks to the board itself, over the raw HID interface
+Keymapp and kontroll 2 speak, wherever Keymapp's API does not answer, and the
+command's verbs go through it.
+
+### Which one
+
+`JAYOS_MOONLANDER_TRANSPORT`, or `--transport=`, which wins:
+
+| Value | The layer from | The command's verbs through |
+|---|---|---|
+| `auto`, the default | Keymapp's API where it answers with the board, else the board itself | the daemon where it holds the board's connection, else kontroll |
+| `keymapp` | Keymapp's API alone, as before 1.1.0 | kontroll |
+| `direct` | the board itself alone | the daemon where it holds the board's connection, else kontroll |
+
+Under `auto`, while the board's own connection is up, Keymapp is asked again
+every 30 seconds and taken back to where it answers with the board, the path
+every earlier release took. An unknown value is `auto`, said on stderr: a
+daemon that refused to start over a typo would leave the popups off for the
+session.
+
+### The protocol, as read
+
+Every byte of it was read from ZSA's sources and none of it seen on a wire:
+the Oryx module of ZSA's QMK fork at firmware21 to firmware25 and its
+`qmk_modules` repository, kontroll 2's client and zapp's. `src/oryx.rs` names
+the source of each command and event beside it. Nothing here has met a real
+board.
+
+- A report is 32 bytes, on the HID interface whose usage page is 0xFF60,
+  found through `/sys/class/hidraw`, and written as 33 with report id 0. Its
+  first byte is the command or the event.
+- The handshake is kontroll 2's: GET_FW_VERSION; on its answer, PAIRING_INIT
+  and GET_PROTOCOL_VERSION. The board is ready once it has said its serial,
+  `layout/revision`, paired, and said its protocol version or that it has no
+  such command, within two seconds.
+- Commands go only to a board that says protocol 4 or later, which is
+  firmware23 onward: firmware21 and 22 spell SET_LAYER in one byte, and do
+  something else with the two this sends. A board that says less is listened
+  to and sent nothing.
+- firmware25's module says the board's layer as it pairs; firmware23 and 24
+  do not, so until such a board changes layer its layer is not known, and its
+  first change is said.
+- Each command is followed by GET_PROTOCOL_VERSION as a barrier, as kontroll
+  2 sends it: the board answers in order, so an error before the barrier's
+  answer is the command's.
+
+### Keystrokes are never read
+
+While paired, the board reports every key pressed and released to every
+reader of its node. The package drops each such report at its first byte,
+before any other byte of it is looked at, and clears the buffer it was read
+into. No key is logged, kept, forwarded, counted or said, on the socket or
+anywhere else. The decoder's `Event::Keystroke` carries nothing, so no code
+after the decoder could read a key if it tried. PAIRING_KEY_INPUT, a key
+typed while the board pairs by code, is dropped the same way.
+
+That is held by tests at three levels: the codec's, over every keystroke code
+with every byte after it; the link's, which reads a buffer of them and checks
+what it hands over and what it leaves behind; and
+`tests/shell/test-direct.sh`, which types eighty keystroke reports on the
+fake board while the daemon runs, and one more split across two writes, and
+holds the status, the layer file, the socket's status and the popups byte
+for byte to what they were, the daemon's stderr empty, the board asked
+nothing in answer, and `--probe`'s output to lines that are not a key's.
+Mutated, each failed: a key-down taken for something else, a key-up read as
+a layer, the pairing key input let through, the buffer left uncleared, and
+the daemon printing what it read.
+
+### One session, and Keymapp's live view
+
+kontroll's README says the board keeps one live session, on the connection
+of the last app that opened it, takes layer changes only from it, and sends
+live key and layer events only to it. Keymapp's live view is such an app.
+Where Keymapp is running and the board will not open, answer or pair, the
+daemon's reason is "Keymapp has the board", and it tries again after 2
+seconds, then 4, 8, 16 and 32, then every minute, rather than take the
+session back every second; a change on the bus tries at once. That Keymapp's
+live view holds the session on Linux is inferred from that README, not
+seen.
+
+### After a replug or a sleep
+
+A board plugged back in is a new node, and the handshake runs again. A
+machine that slept may come back to a board that reset, or whose pairing
+lapsed when a report it sent went unread, and nothing says so: the daemon
+reads the boot clock beside the monotonic one, which stops while the machine
+sleeps, and pairs again where they have parted by more than two seconds.
+Before each SET_LAYER, which the board ignores unpaired, a PAIRING_INIT goes
+first, as kontroll 2 sends one before every command.
+
+The firmware keeps the last layer it said, and on firmware24 and 25 updates
+it only while paired, so a board that changed layer while unpaired and
+changes back may not say the change back. Read in the firmware; not seen.
+
+### The socket
+
+`$XDG_RUNTIME_DIR/jayos-moonlander/board.sock`, served by the daemon and
+listed in `contract/runtime.txt`: 0600, in a directory of 0700 that is
+refused where it is a link or another account's, and each connection's peer
+asked for its uid, one that is not the daemon's closed unanswered. One line
+in, at most 4096 bytes within a second; one line of JSON out:
+`{"ok":true}`, `{"ok":false,"error":...}`, or
+`{"ok":false,"fallback":true,"error":...}` where the daemon is not the one to
+do it -- it reads the board through Keymapp, or holds no session -- and the
+verb goes through kontroll instead. `jayos-moonlander-osd ask <request>` is
+the client, and exits 0 for a command done, 1 for one refused, 3 where the
+daemon is not the one or not there, and 2 for a usage error.
+
+| Request | What the board is sent |
+|---|---|
+| `status` | nothing: `{"ok":true,"transport":...,"state":...,"board":...,"firmware":...,"protocol":...,"layer":...,"why":...}`, `state` idle, pairing, ready or down |
+| `pair` | the handshake's pairing again |
+| `layer <n>` | PAIRING_INIT, then SET_LAYER on: the firmware's `layer_move` |
+| `unset-layer [<n>]` | PAIRING_INIT, then SET_LAYER off: the firmware's `layer_off`, of `n` or of the layer the board is on; where it has said none, SET_LAYER on 0, as `unset-layer` always was |
+| `color <#rrggbb>`, `color restore` | SET_RGB_LED_ALL; RGB_CONTROL 0 |
+| `key-color <key>=<#rrggbb> ...` | SET_RGB_LED for each, at most 128 |
+| `status-led <0-5> on\|off`, `status-led restore` | SET_STATUS_LED; all six off, then STATUS_LED_CONTROL 0 |
+| `brightness up\|down <1-255>` | UPDATE_BRIGHTNESS, that many times |
+
+### Keys and status LEDs
+
+`key-color` names a key as Oryx lists a layout's keys, which is how JayOS
+draws them: on the Moonlander each half row by row from its outer edge, then
+its red thumb key, then its three thumb keys, the left half first, 72 in all.
+The firmware numbers its LEDs otherwise, and stores a SET_RGB_LED's index
+without checking it, so each key goes to its LED by a table derived from
+QMK's `keyboard.json` for the Moonlander and equal to kontroll 2's. A
+Voyager's keys are its LEDs, up to 52, as kontroll 2 takes them; an ErgoDox
+or a Planck gets no per-key colour rather than a guess.
+
+`status-led restore` turns all six off before it hands them back: firmware23
+and 24 leave the LEDs as the host set them, and draw their own display again
+only at the next layer change, so a light left on would say nothing true
+until then.
+
 ## The command
 
-`jayos-moonlander` drives ZSA's kontroll rather than speaking to the board
-from bash. Its header gives each kontroll call as kontroll spells it, and the
+`jayos-moonlander` asks the daemon first and drives ZSA's kontroll
+otherwise. Where the daemon holds the board's own connection, a verb that
+sets something is one line on the socket and the board's answer back, over a
+session already paired, where kontroll 2 opens the board, pairs and closes it
+for each call, in up to two seconds. Where the daemon reads the board through
+Keymapp, holds no connection or is not running, the verb goes through
+kontroll as it did before 1.1.0. Its header gives each kontroll call as
+kontroll spells it, and the
 history: JayOS's script once called `set-layer 2`, `set-rgb-all r g b 0`,
 `unset-layer` and `set-brightness`, which kontroll 1.0.x refuses, and every
 call's output went to `/dev/null`, so nothing changed and nothing said so; and
@@ -58,6 +209,16 @@ answered `status`, and a verb that sets something with no board chosen, make
 the one call they always made. Each call and sentence was read from
 kontroll's source at its tags 1.0.4 and v2.0.0.
 
+- **`status` says which way it asked.** `transport` is `direct` where the
+  daemon answered over the board's own connection, `keymapp` where Keymapp
+  answered kontroll 1, and `kontroll` where kontroll 2 reached the board;
+  `firmware` is the board's serial, `layout/revision`, and `protocol` its
+  protocol version, each null where nothing said one. Every key the answer
+  had before 1.1.0 is where it was:
+  `{"available":true,"connected":true,"keyboard":"Moonlander Mark I","layer":2,"layerName":"Symbols","keymappApi":false,"transport":"direct","firmware":"xbJpL/q8Rm2a","protocol":6}`.
+  A failure is `{"available":false,"reason":...}` as before, with
+  `"transport":"direct"` where the reason is the daemon's and there is no
+  kontroll to ask instead.
 - **`status` tells the failures apart.** Under kontroll 1: kontroll missing
   or older than 1.0.3, Keymapp not running, and Keymapp running with its API
   off, which is Keymapp's default; a Keymapp connected to no keyboard is a
@@ -87,6 +248,15 @@ kontroll's source at its tags 1.0.4 and v2.0.0.
   it. Two boards of one model share a name, and kontroll 2 reaches only the
   first of those anyway. With none kept, the usual case of one board, no
   verb asks for the list.
+- **`unset-layer` is the firmware's `layer_off`.** With a layer, that layer
+  is turned off; with none, the layer the board is on, and the layer below it
+  comes back. Neither kontroll has the command, so without the daemon's
+  connection `unset-layer` with no layer is `set-layer 0`, as it always was,
+  and with a layer it is refused, saying why.
+- **`key-color` and `status-led`** take keys by Oryx's index, `<key>=<#rrggbb>`
+  up to 128 of them, and the six status LEDs by number, `on`, `off` or
+  `restore`. Without the daemon's connection they go through kontroll's
+  `set-rgb --led`, `set-status-led` and `restore-status-leds`, one call a key.
 - **`color` takes a colour and chooses none.** JayOS chooses it, from the
   wallpaper's palette; this checks its shape, six hexadecimal digits, so that
   nothing else reaches kontroll's parser, and holds it with `--sustain 0`.
@@ -95,10 +265,78 @@ kontroll's source at its tags 1.0.4 and v2.0.0.
   the board.
 - **`access` counts a rule for what it grants**, not for naming ZSA's vendor
   id: uaccess, a mode that opens the node to every account, or a group that
-  exists and the person is in. Keymapp's AUR package brings zsa-udev, whose
-  rules give the board to a plugdev group Arch does not create, and JayOS's
-  doctor once called that reachable. udev's four directories are read in its
-  order, a file masking one of the same basename later, as udev does.
+  exists and the person is in. A rule can name ZSA's vendor id and grant
+  nothing -- an ENV alone, or a group the machine lacks or the person is not
+  in -- and JayOS's doctor once called such a board reachable. udev's four
+  directories are read in its order, a file masking one of the same basename
+  later, as udev does. This page and the rule's comment said until 1.1.0 that
+  Arch's zsa-udev gave the board to a plugdev group; its rules, wally's at
+  bceec97, tag it uaccess (*The rule*, below).
+
+## Names without Keymapp
+
+`jayos-keymapp-layers` read the layers' names and keys from Keymapp's
+database alone, so a board flashed with zapp, or from another machine, had
+none. With `JAYOS_MOONLANDER_ORYX` set to 1, or `--oryx` after `names`,
+`name` or `layout`, it may ask Oryx's public API for the revision the board's
+serial names. It looks, in order, at:
+
+1. Keymapp's copy of the board's own revision, which is local and the same
+   document.
+2. Oryx's, where asked for: kept for good under
+   `$XDG_CACHE_HOME/jayos-moonlander/oryx/<layout>/<revision>.json`, 0600 in
+   directories of 0700, since Oryx never changes a revision.
+3. Keymapp's newest revision, as before.
+4. None, and the layers are numbers.
+
+**It is off unless asked for, since it sends something off the machine.**
+What is sent, to `https://oryx.zsa.io/graphql` alone, through curl, is one
+POST whose variables are the layout id, the revision id and the geometry --
+the ids the board's own USB serial says to anything that reads the bus, and
+the model's name -- and nothing else: no key, no name, no account. Oryx
+sees the request come from the machine's network address, as it would any
+request. An id that is not 1 to 32 letters and digits is never sent, nor
+written to the disk. A layout Oryx has no public copy of answers with none,
+and that answer is kept for a day; a question Oryx did not answer is kept
+for ten minutes; so neither is asked again each time. An answer is
+bounded at 8 MiB and six seconds, over https alone:
+`JAYOS_MOONLANDER_ORYX_URL` names another server, for the tests' fake Oryx,
+and is the only way plain http is allowed. The daemon hands its own
+`--oryx` on to the helper it runs. That a private layout answers with no
+layout is expected and not seen: Oryx was asked here only for ZSA's own
+stock layout.
+
+**Where the names came from.** `names` and `layout` say so after the keys
+they always had: `revision`, the revision read; `matched`, true where it is
+the one the board runs; and `source`, `keymapp` or `oryx`, empty with the
+revision where nothing was read --
+`{"names":["Base","Symbols"],"error":"","revision":"q8Rm2a","matched":true,"source":"keymapp"}`.
+A board running a revision Keymapp does not hold, with Oryx not asked,
+answers with Keymapp's newest and `matched` false, so JayOS can say the
+names may not be the board's.
+
+## Reset mode
+
+To be flashed a ZSA keyboard restarts into its bootloader -- ZSA's own, by
+the product ids zapp lists, 3297:2003 for the Moonlander, or the STM32 DFU,
+0483:df11 -- which neither types nor has layers. Every 3297 device was
+counted as a keyboard, so a flash was "disconnected" and then "connected",
+both untrue, and the held-Super panel could come up over a bootloader. Now:
+
+- a keyboard's leaving is said a second and a half late, and where a
+  bootloader comes in that time the popup is "Moonlander ready to flash",
+  with the icon `moonlander-flash` (`contract/osd-icons.txt`);
+- the keyboard back within thirty seconds of its bootloader leaving is
+  "Moonlander flashed";
+- the STM32 DFU is the keyboard's only where one has just left, since any
+  STM32 device can be one, and a ZSA bootloader plugged in with its key held
+  is "ready to flash" alone;
+- in reset mode the status file says `running: the Moonlander is in reset
+  mode, ready to flash`, the layer file gives the same as its `why`, and
+  `jayos-keymapp-layers` counts no bootloader as plugged in.
+
+The product ids are read from zapp's source; no bootloader has been on a bus
+here.
 
 ## The rule
 
@@ -118,13 +356,13 @@ systemd's hook. A failure is said and never fails the install.
 
 ## The programs
 
-`jayos-keymapp-layers` and `jayos-moonlander-osd` are as they were in JayOS,
-and each file's header is the account: the database read read-only, since
+`jayos-keymapp-layers` and `jayos-moonlander-osd` came from JayOS as they
+were, and each file's header is the account: the database read read-only, since
 Keymapp may hold it; the revision chosen by the board's USB serial, else the
 newest; the daemon's inotify on `/dev/bus/usb`, its own HTTP/2 client for one
 unary gRPC call four times a second while a board is plugged in, the half
 second a layer must stay before it is said, and a board USBGuard holds back
-not counted as plugged in. Two things changed:
+not counted as plugged in. Two things changed at the move:
 
 - **Where the daemon finds jayos-keymapp-layers.** It looked in JayOS's
   helper directory, `$QS_BIN_DIR`, `$QS_BIN` or `~/.local/bin`, where
@@ -135,6 +373,11 @@ not counted as plugged in. Two things changed:
   jayos-core, copied whole with their tests, for the reason its `mod.rs`
   gives: a git dependency on JayOS's workspace would tie this build to the
   repository it moved out of.
+
+1.1.0 added the board's own connection, the socket, Oryx's names and reset
+mode, above, and `--no-popups`, or `JAYOS_MOONLANDER_POPUPS=0`, which runs
+the daemon with everything but its popups: a shell that turns the popups off
+can keep the connection, the socket and the layer file its panel reads.
 
 ### What the daemon takes from outside, and the bounds on it
 
@@ -159,6 +402,17 @@ bounded, and what it writes cannot be redirected:
 - **Each popup** runs in a process group of its own through std's
   `process_group`, where a `setsid` in an unsafe pre-exec hook did it, so a
   signal aimed at the daemon's group still leaves a popup on screen.
+- **The board's reports**, since 1.1.0, are read from a node opened without
+  blocking and cut into 32-byte reports, each decoded whole or dropped, and a
+  keystroke's bytes are cleared where they were read.
+- **The socket's requests** are one line of at most 4096 bytes, sent within a
+  second, from this account alone; the client reads at most 64 KiB of answer
+  within eight seconds, and asks the daemon's uid too before it says
+  anything.
+- **Oryx's answers** are bounded at 8 MiB and six seconds, and the ids sent
+  are letters and digits; the cache's directories are made 0700, and a kept
+  answer is read back only where it is a file of at most 8 MiB in a layout's
+  shape.
 
 The daemon's files under `$XDG_RUNTIME_DIR/quickshell/` and the shell's
 program it runs are `contract/runtime.txt`; JayOS's lock screen, panel,
@@ -167,7 +421,56 @@ daemon reads.
 
 ## What has run, and what has only been read
 
-RUN, last on 2026-12-06, in a container that is not Arch, under Rust
+RUN for 1.1.0, on 2026-12-21 and 22, in a container that is not Arch, under
+Rust 1.100.1, python3 3.13 and curl 8.5, with no Moonlander, no hidraw node,
+no Keymapp, no kontroll and no udev, all of it through `tools/check.sh`,
+which exits 0 with one case not exercised:
+
+- `cargo test`: 265 tests, 105 in the library -- the codec, the link, the
+  session, the socket, Oryx's client and the support modules -- 92 in
+  `jayos-keymapp-layers` and 68 in the daemon; clippy with `-D warnings` and
+  rustfmt clean; and `cargo audit` over the 31 crates clean, once serde_json
+  was moved past three advisories published after v1.0.1.
+- `tests/shell/test-direct.sh`, 72 assertions: the built daemon against a
+  fake board, a python3 program on a pseudo-terminal standing at a hidraw
+  node's place beside a sysfs laid out as the kernel lays one out, which
+  answers the handshake as firmware25 does, or as firmware23 does, refuses
+  or takes pairing, changes layer, types, is unplugged and plugged back in,
+  and writes down every report it is sent. It runs the handshake, the
+  layers and popups, the keystroke guarantee, every request on the socket
+  and the bytes each sends, pairing again, the replug, a board Keymapp holds
+  -- the backoff, measured, against a process named keymapp -- `auto`
+  between a fake Keymapp and the board, `--oryx` handed on, `--no-popups`,
+  `--probe`, and `jayos-moonlander`'s verbs through the daemon to the board.
+  Not exercised as root: a node the account may not open, which a unit test
+  covers.
+- `tests/shell/test-cli.sh`, 134; `tests/shell/test-layers.sh`, 29, with a
+  fake Oryx in python3 on the loopback asked by the real curl;
+  `tests/shell/test-osd.sh`, 49, with reset mode over a fake bus;
+  `tests/shell/test-packaging.sh`, 44; `tests/shell/test-release.sh`, 59.
+- Sixty-two mutations, each made in the tree, run against its suite and
+  restored, and each failed it: ten over the codec, eighteen over the
+  session, the socket, the link and the daemon's choices, seven end to end,
+  ten over the command and its contract, eight over Oryx's opt-in, its
+  cache, its ids and the order, seven over reset mode, and two over
+  `--no-popups`. Among them: a keystroke read as a layer or printed, the
+  buffer not cleared, pairing sent before the serial's answer, no barrier
+  after a command, a key's colour sent to its key's index rather than its
+  LED, every account admitted to the socket and the socket opened to all,
+  a failed connection tried again at once, Oryx asked without the opt-in or
+  before Keymapp's copy, a bootloader taken for a keyboard, and any STM32
+  DFU taken for a Moonlander.
+
+READ for 1.1.0, not run: the protocol, from ZSA's firmware, kontroll 2 and
+zapp, which the fake board plays back to the code written from the same
+reading, so the two can agree and both be wrong; a real hidraw node, usbhid
+behind it, and a board's timing; Keymapp's live view holding the board's
+session on Linux; a board resetting or its pairing lapsing across a sleep,
+where only the clocks' arithmetic ran; a private layout's answer from Oryx;
+the bootloaders' product ids on a real bus; and the firmware's stale layer
+after a pairing again.
+
+RUN for 1.0.1, last on 2026-12-06, in a container that is not Arch, under Rust
 1.100.1, with no Moonlander, no Keymapp, no kontroll and no udev, all of it
 through `tools/check.sh`, which exits 0:
 
@@ -179,7 +482,7 @@ through `tools/check.sh`, which exits 0:
 - `tests/shell/test-cli.sh`, 96 assertions: every verb against a stand-in
   kontroll that records what it is asked and refuses what kontroll refuses,
   once as 1.0.4 and once as 2.0.0, and `access` over rules written there in
-  the shapes zsa-udev's take. Every case runs under a PATH of the machine's
+  the shapes such rules take. Every case runs under a PATH of the machine's
   own commands without kontroll and keymapp, so the suite answers the same
   where both are installed: run on 2026-12-04 with a kontroll and a Keymapp
   that record every call put into `/usr/bin` through an overlay, as root and
