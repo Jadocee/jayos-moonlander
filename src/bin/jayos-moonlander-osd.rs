@@ -162,6 +162,18 @@
 //! layer this would announce within `SAID_FOR` of that note is not said a
 //! second time.
 //!
+//! A BOOTLOADER IS NOT A KEYBOARD. To be flashed a ZSA keyboard restarts
+//! into its bootloader: ZSA's own, whose product ids zapp lists -- 3297:2003
+//! for the Moonlander -- or the STM32 DFU, 0483:df11, which a Moonlander
+//! without ZSA's has. Neither types or has layers, and its coming was a
+//! keyboard going and another coming, two popups that were both untrue. So a
+//! keyboard's leaving is said `RESET_WAIT` late, and where a bootloader comes
+//! in that time the popup is "Moonlander ready to flash"; where the keyboard
+//! comes back within `FLASHED_WITHIN` of its bootloader leaving, "Moonlander
+//! flashed". The STM32 DFU can be any STM32 device's, and is the keyboard's
+//! only where one has just left. In reset mode the status and the layer file
+//! say so, and the board is not plugged in.
+//!
 //! A BOARD USBGUARD HAS BLOCKED IS NOT PLUGGED IN
 //!
 //! Its `authorized` reads 0 until it is allowed, and it sends nothing until
@@ -172,6 +184,7 @@
 
 use jayos_moonlander::control::{self, Request};
 use jayos_moonlander::hidraw::{self, Link};
+use jayos_moonlander::oryx::{self, Model};
 use jayos_moonlander::session::{self, Failure, Happened, Session, SleepWatch};
 use jayos_moonlander::support::{self, cli, emit, paths, proc, store, sysfs};
 
@@ -191,6 +204,10 @@ use std::time::{Duration, Instant};
 
 /// ZSA Technology Labs' USB vendor id, as sysfs writes it.
 const ZSA_VENDOR: &str = "3297";
+
+/// STMicroelectronics' vendor id, as sysfs writes it: the STM32 DFU
+/// bootloader's.
+const STM32_VENDOR: &str = "0483";
 
 /// What a ZSA keyboard is called when it does not say.
 const UNNAMED: &str = "ZSA keyboard";
@@ -277,12 +294,14 @@ const SAID_FOR: Duration = Duration::from_secs(5);
 const LAYER_MS: &str = "1200";
 const PLUG_MS: &str = "2000";
 
-/// The OSD's names for the three popups, which OsdModel.ts maps to glyphs.
-/// `-off` is what makes the unplugged one red there, as it does for caps lock
-/// turning off.
+/// The OSD's names for the popups, which OsdModel.ts maps to glyphs. `-off`
+/// is what makes the unplugged one red there, as it does for caps lock
+/// turning off; `-flash` is a keyboard in its bootloader, ready to be
+/// flashed, and its return is said as plugged in.
 const ICON_PLUGGED: &str = "moonlander";
 const ICON_UNPLUGGED: &str = "moonlander-off";
 const ICON_LAYER: &str = "moonlander-layer";
+const ICON_FLASH: &str = "moonlander-flash";
 
 /// What the status file says between the claim and the first look at the bus.
 /// Written before the pid for the reason jayos-lock-osd's LOOKING_STATUS gives:
@@ -321,19 +340,32 @@ fn board_name(product: Option<String>) -> String {
 }
 
 /// One look at the bus: every ZSA keyboard on it, by its sysfs name (`1-4.2`)
-/// with the name it gives itself, and whether one is waiting for USBGuard to
-/// allow it.
+/// with the name it gives itself and its product id, every device in reset
+/// mode, and whether a keyboard is waiting for USBGuard to allow it.
 #[derive(Debug, Default)]
 struct Bus {
     boards: BTreeMap<String, String>,
+    pids: BTreeMap<String, u16>,
+    /// The bootloaders a ZSA keyboard restarts into to be flashed, by port:
+    /// ZSA's own, with the model its product id says, and the generic STM32
+    /// DFU, which says none -- any STM32 device can be one.
+    resetting: BTreeMap<String, Option<Model>>,
     held_back: bool,
 }
 
-/// Read the bus once for both answers, which were two walks of it.
+/// A product id as sysfs writes it, four hexadecimal digits.
+fn pid_at(at: &Path) -> Option<u16> {
+    sysfs::read(at.join("idProduct")).and_then(|p| u16::from_str_radix(&p, 16).ok())
+}
+
+/// Read the bus once for every answer, which were two walks of it.
 ///
 /// An entry with a colon is one of a device's interfaces, not a device, and
 /// has no idVendor of its own. A device that disappears between the listing
-/// and the read is simply not there, which is what it is.
+/// and the read is simply not there, which is what it is. A ZSA device whose
+/// product id is one of ZSA's bootloaders' is no keyboard (the header's A
+/// BOOTLOADER IS NOT A KEYBOARD); one with no product id to read is taken
+/// for the keyboard it has always been taken for.
 fn look(root: &Path) -> Bus {
     let dir = root.join("sys/bus/usb/devices");
     let mut bus = Bus::default();
@@ -342,41 +374,164 @@ fn look(root: &Path) -> Bus {
             continue;
         }
         let at = dir.join(&name);
-        if sysfs::read(at.join("idVendor")).as_deref() != Some(ZSA_VENDOR) {
+        let vendor = sysfs::read(at.join("idVendor"));
+        let pid = pid_at(&at);
+        if vendor.as_deref() == Some(STM32_VENDOR) && pid == Some(oryx::STM32_DFU) {
+            bus.resetting.insert(name, None);
+            continue;
+        }
+        if vendor.as_deref() != Some(ZSA_VENDOR) {
+            continue;
+        }
+        if let Some(model) = pid.and_then(Model::from_bootloader_pid) {
+            bus.resetting.insert(name, Some(model));
             continue;
         }
         if sysfs::read(at.join("authorized")).as_deref() == Some("0") {
             bus.held_back = true;
             continue;
         }
-        bus.boards.insert(name, board_name(sysfs::read(at.join("product"))));
+        bus.boards.insert(name.clone(), board_name(sysfs::read(at.join("product"))));
+        if let Some(pid) = pid {
+            bus.pids.insert(name, pid);
+        }
     }
     bus
 }
 
-/// The popups one look at the bus calls for, after the one before it.
+/// How long a keyboard's disconnect is held back, in case a bootloader takes
+/// its place: the board restarts into one in about a second when its reset
+/// key is pressed or a flasher asks it to.
+const RESET_WAIT: Duration = Duration::from_millis(1500);
+
+/// How long after a bootloader leaves a keyboard coming back is the flashed
+/// board, rather than one plugged in.
+const FLASHED_WITHIN: Duration = Duration::from_secs(30);
+
+/// A keyboard whose disconnect is held back.
+#[derive(Debug, Clone, PartialEq)]
+struct Gone {
+    name: String,
+    model: Option<Model>,
+    until: Instant,
+}
+
+/// The popups the bus calls for, look by look: a keyboard plugged in or
+/// unplugged, and a keyboard restarted into its bootloader to be flashed and
+/// back -- which is "ready to flash" and "flashed", not a keyboard going and
+/// another coming.
 ///
 /// The first look has nothing before it and calls for none: a keyboard
 /// plugged in before the daemon started was not plugged in by anyone just
-/// now. Unplugged before plugged, so a keyboard moved to another port within
-/// one look ends on the popup that is true.
-fn plug_popups(
-    before: Option<&BTreeMap<String, String>>,
-    now: &BTreeMap<String, String>,
-) -> Vec<(&'static str, String)> {
-    let Some(before) = before else { return Vec::new() };
-    let mut out = Vec::new();
-    for (port, name) in before {
-        if !now.contains_key(port) {
-            out.push((ICON_UNPLUGGED, format!("{name} disconnected")));
+/// now. A keyboard that leaves is said `RESET_WAIT` later, unless a
+/// bootloader comes for it first; a keyboard that comes says what is held
+/// back first, so a keyboard moved to another port ends on the popup that is
+/// true. The STM32 DFU is any STM32 device's bootloader, and is a keyboard
+/// in reset mode only where one has just left the bus.
+#[derive(Debug, Default)]
+struct PlugWatch {
+    before: Option<BTreeMap<String, String>>,
+    models_before: BTreeMap<String, Option<Model>>,
+    resets_before: BTreeMap<String, Option<Model>>,
+    /// Each device in reset mode taken for a keyboard's: its name and model.
+    resetting: BTreeMap<String, (String, Option<Model>)>,
+    gone: Vec<Gone>,
+    /// A bootloader that left, a keyboard expected back.
+    flashing: Option<(Option<Model>, Instant)>,
+}
+
+/// A model's name, or a ZSA keyboard's where none is known.
+fn model_name(model: Option<Model>) -> &'static str {
+    model.map_or(UNNAMED, Model::name)
+}
+
+impl PlugWatch {
+    fn look(&mut self, bus: &Bus, now: Instant) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        let models_now: BTreeMap<String, Option<Model>> = bus
+            .boards
+            .keys()
+            .map(|port| (port.clone(), bus.pids.get(port).and_then(|pid| Model::from_pid(*pid))))
+            .collect();
+        let Some(before) = self.before.replace(bus.boards.clone()) else {
+            for (port, model) in &bus.resetting {
+                if let Some(model) = model {
+                    self.resetting.insert(port.clone(), (model.name().to_string(), Some(*model)));
+                }
+            }
+            self.models_before = models_now;
+            self.resets_before = bus.resetting.clone();
+            return out;
+        };
+        for (port, name) in &before {
+            if !bus.boards.contains_key(port) {
+                let model = self.models_before.get(port).copied().flatten();
+                self.gone.push(Gone { name: name.clone(), model, until: now + RESET_WAIT });
+            }
         }
-    }
-    for (port, name) in now {
-        if !before.contains_key(port) {
-            out.push((ICON_PLUGGED, format!("{name} connected")));
+        for (port, model) in &bus.resetting {
+            if self.resets_before.contains_key(port) {
+                continue;
+            }
+            // The keyboard that left for it, where one did: its leaving was
+            // the reset, and is not said.
+            let left = (!self.gone.is_empty()).then(|| self.gone.remove(0));
+            let model = model.or(left.as_ref().and_then(|g| g.model));
+            let name = match (model, &left) {
+                (Some(model), _) => model.name().to_string(),
+                (None, Some(gone)) => gone.name.clone(),
+                // An STM32 DFU nothing left the bus for: another device's.
+                (None, None) => continue,
+            };
+            out.push((ICON_FLASH, format!("{name} ready to flash")));
+            self.resetting.insert(port.clone(), (name, model));
         }
+        for port in self.resets_before.keys() {
+            if !bus.resetting.contains_key(port) {
+                if let Some((_, model)) = self.resetting.remove(port) {
+                    self.flashing = Some((model, now));
+                }
+            }
+        }
+        let came: Vec<&String> =
+            bus.boards.keys().filter(|port| !before.contains_key(*port)).collect();
+        if !came.is_empty() {
+            out.extend(self.say_gone(None));
+        }
+        for port in came {
+            let flashed = self.flashing.filter(|(_, at)| now.duration_since(*at) <= FLASHED_WITHIN);
+            if let Some((model, _)) = flashed {
+                self.flashing = None;
+                let model = models_now.get(port).copied().flatten().or(model);
+                out.push((ICON_PLUGGED, format!("{} flashed", model_name(model))));
+            } else {
+                out.push((ICON_PLUGGED, format!("{} connected", bus.boards[port])));
+            }
+        }
+        self.models_before = models_now;
+        self.resets_before = bus.resetting.clone();
+        out
     }
-    out
+
+    /// The disconnects held back whose time has come by `now`, or every one
+    /// with None.
+    fn say_gone(&mut self, now: Option<Instant>) -> Vec<(&'static str, String)> {
+        let (due, kept): (Vec<Gone>, Vec<Gone>) = std::mem::take(&mut self.gone)
+            .into_iter()
+            .partition(|g| now.is_none_or(|now| now >= g.until));
+        self.gone = kept;
+        due.into_iter().map(|g| (ICON_UNPLUGGED, format!("{} disconnected", g.name))).collect()
+    }
+
+    /// When the next held-back disconnect is due.
+    fn next_due(&self) -> Option<Instant> {
+        self.gone.iter().map(|g| g.until).min()
+    }
+
+    /// The name of a keyboard in reset mode now, where there is one.
+    fn in_reset(&self) -> Option<&str> {
+        self.resetting.values().next().map(|(name, _)| name.as_str())
+    }
 }
 
 /// inotify on /dev/bus/usb: the directory itself for a bus appearing, and
@@ -1162,9 +1317,9 @@ const PAIRING: &str = "pairing with the board";
 const ENDED: &str = "the board's connection ended";
 
 /// The `layer` file's line: the header's THE LAYER FILE.
-fn layer_doc(plugged: bool, view: &View) -> String {
+fn layer_doc(plugged: bool, view: &View, idle: &str) -> String {
     let (layer, why) = if !plugged {
-        (None, "no ZSA keyboard plugged in".to_string())
+        (None, idle.to_string())
     } else {
         match view {
             View::Keymapp(Ok(Status { keyboard: Some(board), .. })) if board.layer >= 0 => {
@@ -1205,9 +1360,9 @@ fn claim(dir: &Path, status: impl FnOnce(&Path), pid: impl FnOnce(&Path)) {
 /// Every line begins `running:`, which is the word those read; what follows
 /// says why a popup a person expected did not come, and "no layer popups"
 /// where none can, which JayOS's doctor shows as a note.
-fn status_line(boards: &BTreeMap<String, String>, view: &View) -> String {
+fn status_line(boards: &BTreeMap<String, String>, view: &View, idle: &str) -> String {
     if boards.is_empty() {
-        return "running: no ZSA keyboard plugged in".to_string();
+        return format!("running: {idle}");
     }
     let names: Vec<&str> = boards.values().map(String::as_str).collect();
     let names = names.join(", ");
@@ -1279,10 +1434,10 @@ struct StatusReply {
     why: String,
 }
 
-fn status_reply(plugged: bool, view: &View, direct: Option<&Direct>) -> String {
+fn status_reply(plugged: bool, view: &View, direct: Option<&Direct>, idle: &str) -> String {
     let mut out = StatusReply { ok: true, state: "idle", ..StatusReply::default() };
     if !plugged {
-        out.why = "no ZSA keyboard plugged in".to_string();
+        out.why = idle.to_string();
         return serde_json::to_string(&out).unwrap_or_default();
     }
     match view {
@@ -1623,6 +1778,7 @@ fn watch(
     }
 
     let mut osd = Osd::default();
+    let mut plugs = PlugWatch::default();
     let mut boards: Option<BTreeMap<String, String>> = None;
     let mut layers = Layers::default();
     let mut names = Names::default();
@@ -1663,15 +1819,11 @@ fn watch(
             }
         }
 
+        let mut popups = plugs.say_gone(Some(now));
         if now >= next_scan {
-            let Bus { boards: seen, held_back } = look(&root);
-            for (icon, message) in plug_popups(boards.as_ref(), &seen) {
-                if probe {
-                    eprintln!("  {message}");
-                } else {
-                    osd.show(icon, &message, PLUG_MS);
-                }
-            }
+            let bus = look(&root);
+            popups.extend(plugs.look(&bus, now));
+            let Bus { boards: seen, held_back, .. } = bus;
             if seen.is_empty() {
                 keymapp = Err("no ZSA keyboard plugged in".to_string());
                 source = Source::None;
@@ -1691,8 +1843,20 @@ fn watch(
                 };
             recheck = false;
         }
+        for (icon, message) in popups {
+            if probe {
+                eprintln!("  {message}");
+            } else {
+                osd.show(icon, &message, PLUG_MS);
+            }
+        }
 
         let plugged = boards.as_ref().is_some_and(|b| !b.is_empty());
+        // What there is to say with no keyboard: none, or one in reset mode.
+        let idle = match plugs.in_reset() {
+            Some(name) => format!("the {name} is in reset mode, ready to flash"),
+            None => "no ZSA keyboard plugged in".to_string(),
+        };
         if plugged {
             // Keymapp's API, where the transport has it asked: always under
             // `keymapp`, and under `auto` kept where it answers with the
@@ -1800,7 +1964,7 @@ fn watch(
                 Source::Direct(d) => Some(&**d),
                 _ => None,
             };
-            let status = status_reply(plugged, &view, direct);
+            let status = status_reply(plugged, &view, direct, &idle);
             while let Some(mut client) = server.accept() {
                 let reply = match control::read_request(&mut client) {
                     Ok(line) => serve(&line, &mut source, &down, &status),
@@ -1824,12 +1988,12 @@ fn watch(
         }
 
         if let Some(dir) = files {
-            let line = status_line(boards.as_ref().unwrap_or(&BTreeMap::new()), &view);
+            let line = status_line(boards.as_ref().unwrap_or(&BTreeMap::new()), &view, &idle);
             if line != said {
                 write_status_in(dir, &line);
                 said = line;
             }
-            let doc = layer_doc(plugged, &view);
+            let doc = layer_doc(plugged, &view, &idle);
             if doc != layer_said {
                 write_layer_in(dir, &doc);
                 layer_said = doc;
@@ -1854,6 +2018,9 @@ fn watch(
         }
         if let Some(settle) = layers.settle_at() {
             until = until.min(settle);
+        }
+        if let Some(due) = plugs.next_due() {
+            until = until.min(due);
         }
         if let Some((_, by)) = saying {
             until = until.min(by).min(now + NAMES_LOOK);
@@ -1919,6 +2086,9 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    /// What the files say with no keyboard plugged in.
+    const IDLE: &str = "no ZSA keyboard plugged in";
+
     use super::*;
     use std::fs;
     use std::thread;
@@ -2018,11 +2188,12 @@ mod tests {
             vec![("1-6".to_string(), "Voyager".to_string())]
         );
         // Allowed, it is a board plugged in then, and is announced so.
-        let before = look(&root).boards;
+        let mut plugs = PlugWatch::default();
+        let t = Instant::now();
+        plugs.look(&look(&root), t);
         fs::write(root.join("sys/bus/usb/devices/1-4/authorized"), "1\n").unwrap();
-        let after = look(&root).boards;
         assert_eq!(
-            plug_popups(Some(&before), &after),
+            plugs.look(&look(&root), t),
             vec![(ICON_PLUGGED, "Moonlander Mark I connected".to_string())]
         );
     }
@@ -2053,22 +2224,22 @@ mod tests {
         let board = Board { name: "Moonlander MK1".into(), firmware: "x".into(), layer: 2 };
         let status = Ok(Status { keymapp: "2.0".into(), keyboard: Some(board) });
         assert_eq!(
-            layer_of(&layer_doc(true, &View::Keymapp(status.clone()))),
+            layer_of(&layer_doc(true, &View::Keymapp(status.clone()), IDLE)),
             (Value::Bool(true), serde_json::json!(2), serde_json::json!(""))
         );
         // One line, since the panel reads it whole.
-        assert!(!layer_doc(true, &View::Keymapp(status.clone())).contains('\n'));
+        assert!(!layer_doc(true, &View::Keymapp(status.clone()), IDLE).contains('\n'));
     }
 
     #[test]
     fn with_no_layer_the_layer_file_says_why() {
         let none = Ok(Status { keymapp: "2.0".into(), keyboard: None });
-        let (plugged, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(none.clone())));
+        let (plugged, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(none.clone()), IDLE));
         assert_eq!((plugged, layer), (Value::Bool(true), Value::Null));
         assert_eq!(why, "Keymapp is connected to no keyboard");
 
         let refused: Result<Status, String> = Err("Keymapp's API does not answer at /x".into());
-        let (_, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(refused.clone())));
+        let (_, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(refused.clone()), IDLE));
         assert_eq!(
             (layer, why),
             (Value::Null, serde_json::json!("Keymapp's API does not answer at /x"))
@@ -2076,7 +2247,7 @@ mod tests {
 
         let board = Board { name: "M".into(), firmware: "x".into(), layer: -1 };
         let negative = Ok(Status { keymapp: "2.0".into(), keyboard: Some(board) });
-        let (_, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(negative.clone())));
+        let (_, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(negative.clone()), IDLE));
         assert_eq!((layer, why), (Value::Null, serde_json::json!("Keymapp reports no layer")));
     }
 
@@ -2085,7 +2256,7 @@ mod tests {
         let board = Board { name: "M".into(), firmware: "x".into(), layer: 3 };
         let stale = Ok(Status { keymapp: "2.0".into(), keyboard: Some(board) });
         assert_eq!(
-            layer_of(&layer_doc(false, &View::Keymapp(stale.clone()))),
+            layer_of(&layer_doc(false, &View::Keymapp(stale.clone()), IDLE)),
             (Value::Bool(false), Value::Null, serde_json::json!("no ZSA keyboard plugged in"))
         );
     }
@@ -2102,7 +2273,7 @@ mod tests {
         let boards = look(&root).boards;
         let name = &boards["1-4"];
         assert_eq!(name, "Moonlander running: Voyager plugged in again");
-        let status = status_line(&boards, &View::Keymapp(Err("x".to_string())));
+        let status = status_line(&boards, &View::Keymapp(Err("x".to_string())), IDLE);
         assert_eq!(status.lines().count(), 1, "{status:?}");
     }
 
@@ -2121,33 +2292,177 @@ mod tests {
         entries.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
+    /// A look at a bus of `boards`, each `(port, name, pid)`, and devices in
+    /// reset mode, each `(port, model)`.
+    fn bus_of(boards: &[(&str, &str, u16)], resetting: &[(&str, Option<Model>)]) -> Bus {
+        Bus {
+            boards: boards.iter().map(|(p, n, _)| (p.to_string(), n.to_string())).collect(),
+            pids: boards.iter().map(|(p, _, pid)| (p.to_string(), *pid)).collect(),
+            resetting: resetting.iter().map(|(p, m)| (p.to_string(), *m)).collect(),
+            held_back: false,
+        }
+    }
+
+    fn say(icon: &'static str, message: &str) -> (&'static str, String) {
+        (icon, message.to_string())
+    }
+
+    const MOON: (&str, &str, u16) = ("1-4", "Moonlander Mark I", 0x1969);
+
     #[test]
     fn the_first_look_announces_nothing() {
-        assert!(plug_popups(None, &map(&[("1-4", "Moonlander Mark I")])).is_empty());
+        let mut plugs = PlugWatch::default();
+        assert!(plugs.look(&bus_of(&[MOON], &[]), Instant::now()).is_empty());
     }
 
     #[test]
-    fn a_keyboard_plugged_in_and_unplugged_says_so() {
-        let none = map(&[]);
-        let one = map(&[("1-4", "Moonlander Mark I")]);
+    fn a_keyboard_plugged_in_and_unplugged_says_so_the_unplug_a_moment_later() {
+        let t = Instant::now();
+        let mut plugs = PlugWatch::default();
+        plugs.look(&bus_of(&[], &[]), t);
         assert_eq!(
-            plug_popups(Some(&none), &one),
-            vec![(ICON_PLUGGED, "Moonlander Mark I connected".to_string())]
+            plugs.look(&bus_of(&[MOON], &[]), t),
+            vec![say(ICON_PLUGGED, "Moonlander Mark I connected")]
         );
+        assert!(plugs.look(&bus_of(&[MOON], &[]), t).is_empty());
+        assert!(
+            plugs.look(&bus_of(&[], &[]), t).is_empty(),
+            "held back, in case a bootloader comes"
+        );
+        assert_eq!(plugs.next_due(), Some(t + RESET_WAIT));
+        assert!(plugs.say_gone(Some(t + RESET_WAIT / 2)).is_empty());
         assert_eq!(
-            plug_popups(Some(&one), &none),
-            vec![(ICON_UNPLUGGED, "Moonlander Mark I disconnected".to_string())]
+            plugs.say_gone(Some(t + RESET_WAIT)),
+            vec![say(ICON_UNPLUGGED, "Moonlander Mark I disconnected")]
         );
-        assert!(plug_popups(Some(&one), &one).is_empty());
+        assert_eq!(plugs.next_due(), None);
     }
 
     #[test]
     fn a_keyboard_moved_to_another_port_ends_on_connected() {
-        let before = map(&[("1-4", "Moonlander Mark I")]);
-        let after = map(&[("3-2", "Moonlander Mark I")]);
-        let popups = plug_popups(Some(&before), &after);
-        assert_eq!(popups.len(), 2);
-        assert_eq!(popups.last().unwrap().0, ICON_PLUGGED);
+        let t = Instant::now();
+        let mut plugs = PlugWatch::default();
+        plugs.look(&bus_of(&[MOON], &[]), t);
+        let popups = plugs.look(&bus_of(&[("3-2", "Moonlander Mark I", 0x1969)], &[]), t);
+        assert_eq!(
+            popups,
+            vec![
+                say(ICON_UNPLUGGED, "Moonlander Mark I disconnected"),
+                say(ICON_PLUGGED, "Moonlander Mark I connected")
+            ]
+        );
+        assert!(plugs.say_gone(Some(t + RESET_WAIT)).is_empty(), "and not said twice");
+    }
+
+    #[test]
+    fn a_reset_into_zsas_bootloader_and_back_is_ready_to_flash_and_flashed() {
+        let t = Instant::now();
+        let mut plugs = PlugWatch::default();
+        plugs.look(&bus_of(&[MOON], &[]), t);
+        // The board leaves, and its bootloader comes a moment later.
+        assert!(plugs.look(&bus_of(&[], &[]), t).is_empty());
+        let boot = bus_of(&[], &[("1-4", Some(Model::Moonlander))]);
+        assert_eq!(
+            plugs.look(&boot, t + RESET_WAIT / 2),
+            vec![say(ICON_FLASH, "Moonlander ready to flash")]
+        );
+        assert_eq!(plugs.in_reset(), Some("Moonlander"));
+        assert!(
+            plugs.say_gone(Some(t + RESET_WAIT * 4)).is_empty(),
+            "the board's leaving was the reset"
+        );
+        // Flashed: the bootloader goes, and the board comes back.
+        assert!(plugs.look(&bus_of(&[], &[]), t + RESET_WAIT * 5).is_empty());
+        assert_eq!(plugs.in_reset(), None);
+        assert_eq!(
+            plugs.look(&bus_of(&[MOON], &[]), t + RESET_WAIT * 6),
+            vec![say(ICON_PLUGGED, "Moonlander flashed")]
+        );
+        // And a later replug is a replug.
+        plugs.look(&bus_of(&[], &[]), t + RESET_WAIT * 7);
+        plugs.say_gone(None);
+        assert_eq!(
+            plugs.look(&bus_of(&[MOON], &[]), t + RESET_WAIT * 8),
+            vec![say(ICON_PLUGGED, "Moonlander Mark I connected")]
+        );
+    }
+
+    #[test]
+    fn a_board_and_its_bootloader_swapped_within_one_look_say_only_ready_to_flash() {
+        let t = Instant::now();
+        let mut plugs = PlugWatch::default();
+        plugs.look(&bus_of(&[MOON], &[]), t);
+        let boot = bus_of(&[], &[("1-4", Some(Model::Moonlander))]);
+        assert_eq!(plugs.look(&boot, t), vec![say(ICON_FLASH, "Moonlander ready to flash")]);
+        assert!(plugs.say_gone(None).is_empty());
+    }
+
+    #[test]
+    fn stm32_dfu_is_a_moonlander_only_where_one_has_just_left() {
+        let t = Instant::now();
+        let mut plugs = PlugWatch::default();
+        plugs.look(&bus_of(&[MOON], &[]), t);
+        plugs.look(&bus_of(&[], &[]), t);
+        let dfu = bus_of(&[], &[("2-1", None)]);
+        assert_eq!(plugs.look(&dfu, t), vec![say(ICON_FLASH, "Moonlander ready to flash")]);
+        plugs.look(&bus_of(&[], &[]), t);
+        assert_eq!(
+            plugs.look(&bus_of(&[MOON], &[]), t),
+            vec![say(ICON_PLUGGED, "Moonlander flashed")]
+        );
+        // An STM32 DFU with no keyboard gone before it is somebody else's.
+        let mut other = PlugWatch::default();
+        other.look(&bus_of(&[], &[]), t);
+        assert!(other.look(&bus_of(&[], &[("2-1", None)]), t).is_empty());
+        assert_eq!(other.in_reset(), None);
+    }
+
+    #[test]
+    fn a_bootloader_plugged_in_with_its_key_held_is_ready_to_flash() {
+        let t = Instant::now();
+        let mut plugs = PlugWatch::default();
+        plugs.look(&bus_of(&[], &[]), t);
+        let boot = bus_of(&[], &[("1-4", Some(Model::Moonlander))]);
+        assert_eq!(plugs.look(&boot, t), vec![say(ICON_FLASH, "Moonlander ready to flash")]);
+        // Its board, long after the bootloader went, is plugged in.
+        plugs.look(&bus_of(&[], &[]), t);
+        assert_eq!(
+            plugs.look(&bus_of(&[MOON], &[]), t + FLASHED_WITHIN * 2),
+            vec![say(ICON_PLUGGED, "Moonlander Mark I connected")]
+        );
+    }
+
+    #[test]
+    fn the_bus_tells_bootloaders_from_keyboards() {
+        let root = tmpdir("bus-bootloaders");
+        device(&root, "1-4", "3297", Some("Moonlander Mark I"));
+        fs::write(root.join("sys/bus/usb/devices/1-4/idProduct"), "1969\n").unwrap();
+        device(&root, "1-5", "3297", Some("Moonlander Bootloader"));
+        fs::write(root.join("sys/bus/usb/devices/1-5/idProduct"), "2003\n").unwrap();
+        device(&root, "2-1", "0483", Some("STM32  BOOTLOADER"));
+        fs::write(root.join("sys/bus/usb/devices/2-1/idProduct"), "df11\n").unwrap();
+        device(&root, "2-2", "0483", Some("Another STM32 device"));
+        fs::write(root.join("sys/bus/usb/devices/2-2/idProduct"), "5740\n").unwrap();
+        let bus = look(&root);
+        assert_eq!(bus.boards.keys().collect::<Vec<_>>(), ["1-4"]);
+        assert_eq!(bus.pids.get("1-4"), Some(&0x1969));
+        assert_eq!(
+            bus.resetting.into_iter().collect::<Vec<_>>(),
+            vec![("1-5".to_string(), Some(Model::Moonlander)), ("2-1".to_string(), None)]
+        );
+    }
+
+    #[test]
+    fn a_keyboard_in_reset_mode_is_said_where_none_is_plugged_in() {
+        let reset = "the Moonlander is in reset mode, ready to flash";
+        assert_eq!(
+            status_line(&BTreeMap::new(), &View::Direct(DirectState::Pairing), reset),
+            format!("running: {reset}")
+        );
+        assert_eq!(
+            layer_of(&layer_doc(false, &View::Direct(DirectState::Pairing), reset)),
+            (Value::Bool(false), Value::Null, serde_json::json!(reset))
+        );
     }
 
     #[test]
@@ -2652,24 +2967,26 @@ mod tests {
         let none = BTreeMap::new();
         let one = map(&[("1-4", "Moonlander Mark I")]);
         assert_eq!(
-            status_line(&none, &View::Keymapp(Err("x".into()))),
+            status_line(&none, &View::Keymapp(Err("x".into())), IDLE),
             "running: no ZSA keyboard plugged in"
         );
         let with = Ok(Status { keymapp: "1".into(), keyboard: Some(Board::default()) });
-        assert!(status_line(&one, &View::Keymapp(with.clone())).ends_with("layers from Keymapp"));
-        let without = Ok(Status { keymapp: "1".into(), keyboard: None });
         assert!(
-            status_line(&one, &View::Keymapp(without.clone())).contains("connected to no keyboard")
+            status_line(&one, &View::Keymapp(with.clone()), IDLE).ends_with("layers from Keymapp")
         );
+        let without = Ok(Status { keymapp: "1".into(), keyboard: None });
+        assert!(status_line(&one, &View::Keymapp(without.clone()), IDLE)
+            .contains("connected to no keyboard"));
         assert!(status_line(
             &one,
-            &View::Keymapp(Err("Keymapp's API does not answer at /s".into()))
+            &View::Keymapp(Err("Keymapp's API does not answer at /s".into())),
+            IDLE
         )
         .contains("/s"));
         for line in [
-            status_line(&none, &View::Keymapp(with.clone())),
-            status_line(&one, &View::Keymapp(with.clone())),
-            status_line(&one, &View::Keymapp(without.clone())),
+            status_line(&none, &View::Keymapp(with.clone()), IDLE),
+            status_line(&one, &View::Keymapp(with.clone()), IDLE),
+            status_line(&one, &View::Keymapp(without.clone()), IDLE),
         ] {
             assert!(line.starts_with("running: "), "{line}");
         }
@@ -2755,19 +3072,22 @@ mod tests {
     fn the_layer_file_says_what_the_boards_own_connection_knows() {
         let ready = View::Direct(DirectState::Ready(Some(3)));
         assert_eq!(
-            layer_of(&layer_doc(true, &ready)),
+            layer_of(&layer_doc(true, &ready, IDLE)),
             (Value::Bool(true), serde_json::json!(3), serde_json::json!(""))
         );
         let unknown = View::Direct(DirectState::Ready(None));
-        assert_eq!(layer_of(&layer_doc(true, &unknown)).2, NO_LAYER_YET);
-        assert_eq!(layer_of(&layer_doc(true, &View::Direct(DirectState::Pairing))).2, PAIRING);
+        assert_eq!(layer_of(&layer_doc(true, &unknown, IDLE)).2, NO_LAYER_YET);
+        assert_eq!(
+            layer_of(&layer_doc(true, &View::Direct(DirectState::Pairing), IDLE)).2,
+            PAIRING
+        );
         let down = View::Direct(DirectState::Down(KEYMAPP_HAS_IT.to_string()));
         assert_eq!(
-            layer_of(&layer_doc(true, &down)),
+            layer_of(&layer_doc(true, &down, IDLE)),
             (Value::Bool(true), Value::Null, serde_json::json!(KEYMAPP_HAS_IT))
         );
         assert_eq!(
-            layer_of(&layer_doc(false, &ready)).1,
+            layer_of(&layer_doc(false, &ready, IDLE)).1,
             Value::Null,
             "unplugged, whatever it last said"
         );
@@ -2777,16 +3097,16 @@ mod tests {
     fn the_status_line_says_where_the_layer_comes_from() {
         let one = map(&[("1-4", "Moonlander Mark I")]);
         assert_eq!(
-            status_line(&one, &View::Direct(DirectState::Ready(Some(0)))),
+            status_line(&one, &View::Direct(DirectState::Ready(Some(0))), IDLE),
             "running: Moonlander Mark I plugged in; layers from the board's own connection"
         );
-        assert!(status_line(&one, &View::Direct(DirectState::Ready(None)))
+        assert!(status_line(&one, &View::Direct(DirectState::Ready(None)), IDLE)
             .ends_with("when it next changes"));
         assert_eq!(
-            status_line(&one, &View::Direct(DirectState::Down(KEYMAPP_HAS_IT.to_string()))),
+            status_line(&one, &View::Direct(DirectState::Down(KEYMAPP_HAS_IT.to_string())), IDLE),
             "running: Moonlander Mark I plugged in; no layer popups: Keymapp has the board"
         );
-        assert!(status_line(&one, &View::Direct(DirectState::Pairing))
+        assert!(status_line(&one, &View::Direct(DirectState::Pairing), IDLE)
             .ends_with("pairing with the board"));
     }
 
@@ -2810,9 +3130,13 @@ mod tests {
 
     #[test]
     fn the_sockets_status_is_one_line_with_every_key() {
-        let reply: Value =
-            serde_json::from_str(&status_reply(false, &View::Direct(DirectState::Pairing), None))
-                .unwrap();
+        let reply: Value = serde_json::from_str(&status_reply(
+            false,
+            &View::Direct(DirectState::Pairing),
+            None,
+            IDLE,
+        ))
+        .unwrap();
         assert_eq!(
             (reply["ok"].clone(), reply["state"].clone(), reply["transport"].clone()),
             (Value::Bool(true), serde_json::json!("idle"), Value::Null)
@@ -2820,7 +3144,7 @@ mod tests {
         let board =
             Board { name: "Moonlander MK1".into(), firmware: "xbJpL/q8Rm2a".into(), layer: 2 };
         let keymapp = View::Keymapp(Ok(Status { keymapp: "2.0".into(), keyboard: Some(board) }));
-        let line = status_reply(true, &keymapp, None);
+        let line = status_reply(true, &keymapp, None, IDLE);
         assert!(!line.contains('\n'));
         assert!(line.starts_with(r#"{"ok":true,"transport":"keymapp","state":"ready","#), "{line}");
         let reply: Value = serde_json::from_str(&line).unwrap();
@@ -2836,6 +3160,7 @@ mod tests {
             true,
             &View::Direct(DirectState::Down("x".into())),
             None,
+            IDLE,
         ))
         .unwrap();
         assert_eq!(

@@ -75,7 +75,12 @@ step "jayos-moonlander-osd says what is plugged in, and which layer stays"
 ROOT="$WORK/usb"
 DEV="$ROOT/sys/bus/usb/devices"
 mkdir -p "$ROOT/dev/bus/usb/001" "$DEV"
-plug()   { mkdir -p "$DEV/1-4"; echo 3297 > "$DEV/1-4/idVendor"; echo "Moonlander Mark I" > "$DEV/1-4/product"; : > "$ROOT/dev/bus/usb/001/005"; }
+plug()   { mkdir -p "$DEV/1-4"; echo 3297 > "$DEV/1-4/idVendor"; echo 1969 > "$DEV/1-4/idProduct"; echo "Moonlander Mark I" > "$DEV/1-4/product"; : > "$ROOT/dev/bus/usb/001/005"; }
+# A bootloader in the board's place: ZSA's own for the Moonlander, 3297:2003,
+# or the STM32 DFU, 0483:df11, either at a port of its own, as a device
+# restarted into one enumerates.
+boot()   { mkdir -p "$DEV/1-9"; echo "$1" > "$DEV/1-9/idVendor"; echo "$2" > "$DEV/1-9/idProduct"; echo Bootloader > "$DEV/1-9/product"; : > "$ROOT/dev/bus/usb/001/009"; }
+unboot() { rm -rf "$DEV/1-9"; rm -f "$ROOT/dev/bus/usb/001/009"; }
 unplug() { rm -rf "$DEV/1-4"; rm -f "$ROOT/dev/bus/usb/001/005"; }
 # Another vendor's device, which is never a popup.
 mkdir -p "$DEV/1-5"; echo 046d > "$DEV/1-5/idVendor"; echo "USB Receiver" > "$DEV/1-5/product"
@@ -349,6 +354,46 @@ set_layer none
 wait_for 3 status_has "Keymapp is connected to no keyboard" && pass "Keymapp with no keyboard: said as that" \
     || bad "Keymapp with no keyboard: said as that (status: $(cat "$RUN/status" 2>/dev/null))"
 layer_says "and in the layer file" '{"layer":null,"plugged":true,"why":"Keymapp is connected to no keyboard"}'
+
+# Reset mode: the board restarted into its bootloader to be flashed, and
+# back. Not a keyboard going and another coming (src/oryx.rs has the ids).
+: > "$POPUPS"
+unplug; sleep 0.3; boot 3297 2003
+if wait_for 3 popup_is "moonlander-flash|Moonlander ready to flash|||2000"; then
+    pass "the board restarted into ZSA's bootloader: ready to flash"
+else
+    bad "the board restarted into ZSA's bootloader: ready to flash"; sed 's/^/         | /' "$POPUPS"
+fi
+wait_for 2 status_is "running: the Moonlander is in reset mode, ready to flash" \
+    && pass "and the status says so" || bad "and the status says so (status: $(cat "$RUN/status" 2>/dev/null))"
+layer_says "and the layer file: not plugged in, and why" \
+    '{"layer":null,"plugged":false,"why":"the Moonlander is in reset mode, ready to flash"}'
+sleep 2
+check "and its leaving was never said as a disconnect" "moonlander-flash|Moonlander ready to flash|||2000" "$(cat "$POPUPS")"
+: > "$POPUPS"
+unboot; sleep 0.3; plug
+if wait_for 3 popup_is "moonlander|Moonlander flashed|||2000"; then
+    pass "the bootloader gone and the board back: flashed"
+else
+    bad "the bootloader gone and the board back: flashed"; sed 's/^/         | /' "$POPUPS"
+fi
+sleep 2
+check "and not said as connected, nor the bootloader as gone" "moonlander|Moonlander flashed|||2000" "$(cat "$POPUPS")"
+: > "$POPUPS"
+unplug; sleep 0.3; boot 0483 df11
+if wait_for 3 popup_is "moonlander-flash|Moonlander ready to flash|||2000"; then
+    pass "the STM32 DFU, right after a Moonlander left: that Moonlander, ready to flash"
+else
+    bad "the STM32 DFU, right after a Moonlander left: that Moonlander, ready to flash"; sed 's/^/         | /' "$POPUPS"
+fi
+unboot; sleep 0.3; plug
+wait_for 3 popup_is "moonlander|Moonlander flashed|||2000" && pass "and back: flashed" \
+    || { bad "and back: flashed"; sed 's/^/         | /' "$POPUPS"; }
+: > "$POPUPS"
+boot 0483 df11; sleep 2
+check "an STM32 DFU with no ZSA keyboard leaving for it: somebody else's device, never said" "" "$(cat "$POPUPS")"
+unboot
+sleep 1
 
 check "the files it keeps while it runs: contract/runtime.txt's three" "layer|pid|status" \
     "$(ls "$RUN" 2>/dev/null | paste -sd'|')"

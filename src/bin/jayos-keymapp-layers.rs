@@ -681,13 +681,13 @@ fn flashed(root: &Path) -> Vec<Flashed> {
             continue;
         }
         let at = dir.join(&name);
-        if sysfs::read(at.join("idVendor")).as_deref() != Some(ZSA_VENDOR) {
+        if sysfs::read(at.join("idVendor")).as_deref() != Some(ZSA_VENDOR) || bootloader(&at) {
             continue;
         }
         let Some(serial) = sysfs::read(at.join("serial")) else { continue };
         let Some(revision) = revision_in(&serial) else { continue };
         let layout = serial.split_once('/').map(|(l, _)| l.to_string()).unwrap_or_default();
-        let pid = sysfs::read(at.join("idProduct")).and_then(|p| u16::from_str_radix(&p, 16).ok());
+        let pid = product_id(&at);
         out.push(Flashed { layout, revision: revision.to_string(), pid });
     }
     out
@@ -983,15 +983,28 @@ fn board_from_layout(data: &str) -> Board {
 
 /// Whether a ZSA keyboard is on the bus: a device, not an interface, of ZSA's
 /// vendor, that USBGuard -- or anything else writing `authorized` -- has not
-/// blocked. A blocked board sends nothing, so a panel shown for it would draw
-/// layers no key can reach.
+/// blocked, and that is not one of ZSA's bootloaders. A blocked board sends
+/// nothing, and a board in reset mode is being flashed, so a panel shown for
+/// either would draw layers no key can reach.
 fn zsa_plugged(root: &Path) -> bool {
     let dir = root.join("sys/bus/usb/devices");
     sysfs::entry_names(&dir).iter().filter(|name| !name.contains(':')).any(|name| {
         let at = dir.join(name);
         sysfs::read(at.join("idVendor")).as_deref() == Some(ZSA_VENDOR)
             && sysfs::read(at.join("authorized")).as_deref() != Some("0")
+            && !bootloader(&at)
     })
+}
+
+/// Whether a ZSA device is one of ZSA's bootloaders, by its product id: a
+/// keyboard restarted to be flashed. One with no product id to read is taken
+/// for the keyboard it always was.
+fn bootloader(at: &Path) -> bool {
+    product_id(at).and_then(Model::from_bootloader_pid).is_some()
+}
+
+fn product_id(at: &Path) -> Option<u16> {
+    sysfs::read(at.join("idProduct")).and_then(|p| u16::from_str_radix(&p, 16).ok())
 }
 
 /// What `layout` reads from the database alone, Oryx not asked: its revision
@@ -2438,5 +2451,16 @@ mod tests {
             text.ends_with(r#","error":"","revision":"cW9nTe","matched":true,"source":"keymapp"}"#),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_board_in_reset_mode_is_not_plugged_in_and_names_no_revision() {
+        let root = bus("bootloader", &[("1-4", "3297", Some("xbJpL/q8Rm2a"))]);
+        fs::write(root.join("sys/bus/usb/devices/1-4/idProduct"), "2003\n").unwrap();
+        assert!(!zsa_plugged(&root), "the Moonlander's bootloader is no keyboard");
+        assert!(flashed(&root).is_empty());
+        fs::write(root.join("sys/bus/usb/devices/1-4/idProduct"), "1969\n").unwrap();
+        assert!(zsa_plugged(&root), "and back as the keyboard, it is");
+        assert_eq!(flashed_revisions(&root), ["q8Rm2a"]);
     }
 }
