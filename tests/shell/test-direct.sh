@@ -587,6 +587,23 @@ wait_for 4 test -s "$ORYX_SEEN" || true
 check "with it, the helper is asked to, as JAYOS_MOONLANDER_ORYX asks it" "1" "$(cat "$ORYX_SEEN" 2>/dev/null)"
 stop
 
+# ── quiet ────────────────────────────────────────────────────────────────────
+step "--no-popups: the connection, the files and the socket, and no popup"
+
+: > "$POPUPS"
+start --no-popups
+waits "paired, quiet" 4 status_is "$UP"
+board layer 2
+wait_for 3 layer_is '{"layer":2,"plugged":true,"why":""}' && pass "the layer still read, into the layer file" \
+    || bad "the layer still read, into the layer file ($(cat "$RUN/layer"))"
+sleep 1
+check "and nothing shown" "" "$(cat "$POPUPS")"
+check "and the socket still served" "[0]" "$(ask color restore | tail -1)"
+board layer 0
+wait_for 3 layer_is '{"layer":0,"plugged":true,"why":""}' || true
+stop
+sent >/dev/null
+
 # ── the probe ────────────────────────────────────────────────────────────────
 step "the probe says what it hears, and nothing of a keystroke"
 

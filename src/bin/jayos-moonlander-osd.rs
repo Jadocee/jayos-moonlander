@@ -162,6 +162,12 @@
 //! layer this would announce within `SAID_FOR` of that note is not said a
 //! second time.
 //!
+//! QUIET. `--no-popups`, or JAYOS_MOONLANDER_POPUPS=0, runs everything but
+//! the popups: the board's own connection, the files and the socket. JayOS
+//! runs the daemon for its popups, and a shell that wants the connection --
+//! the board's colour, its status LEDs, its layer for the lock screen and
+//! the panel -- with its popups turned off has this to run it with.
+//!
 //! A BOOTLOADER IS NOT A KEYBOARD. To be flashed a ZSA keyboard restarts
 //! into its bootloader: ZSA's own, whose product ids zapp lists -- 3297:2003
 //! for the Moonlander -- or the STM32 DFU, 0483:df11, which a Moonlander
@@ -1253,10 +1259,15 @@ fn osd_args(script: &Path, icon: &str, message: &str, ms: &str) -> Vec<String> {
 #[derive(Default)]
 struct Osd {
     children: Vec<Child>,
+    /// `--no-popups`: everything but the popup (the header's QUIET).
+    quiet: bool,
 }
 
 impl Osd {
     fn show(&mut self, icon: &str, message: &str, ms: &str) {
+        if self.quiet {
+            return;
+        }
         self.children.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         let script = paths::script("osd.sh");
         let mut command = Command::new("bash");
@@ -1757,6 +1768,7 @@ fn watch(
     files: Option<&Path>,
     transport: Transport,
     server: Option<control::Server>,
+    popups: bool,
 ) -> ExitCode {
     let root = usb_root();
     let socket = keymapp_socket();
@@ -1777,7 +1789,7 @@ fn watch(
         }
     }
 
-    let mut osd = Osd::default();
+    let mut osd = Osd { quiet: !popups, ..Osd::default() };
     let mut plugs = PlugWatch::default();
     let mut boards: Option<BTreeMap<String, String>> = None;
     let mut layers = Layers::default();
@@ -2063,9 +2075,13 @@ fn main() -> ExitCode {
         eprintln!("jayos-moonlander-osd: {note}");
     }
     let _ = ORYX.set(args.has("oryx"));
+    let popups = shows_popups(
+        args.has("no-popups"),
+        std::env::var("JAYOS_MOONLANDER_POPUPS").ok().as_deref(),
+    );
     let probe = args.has("probe");
     if probe {
-        return watch(true, None, transport, None);
+        return watch(true, None, transport, None, popups);
     }
     let dir = run_dir();
     claim(&dir, |d| write_status_in(d, LOOKING_STATUS), write_pid_in);
@@ -2081,7 +2097,16 @@ fn main() -> ExitCode {
             None
         }
     };
-    watch(false, Some(&dir), transport, server)
+    watch(false, Some(&dir), transport, server, popups)
+}
+
+/// Whether popups are shown: not under `--no-popups`, nor where
+/// JAYOS_MOONLANDER_POPUPS says 0, off, no or false.
+fn shows_popups(no_popups: bool, variable: Option<&str>) -> bool {
+    let off = variable.is_some_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "no" | "false")
+    });
+    !(no_popups || off)
 }
 
 #[cfg(test)]
@@ -3241,5 +3266,19 @@ mod tests {
             "the board's raw HID node is not there"
         );
         assert!(open_failure(&os(libc::EIO), || true).starts_with("could not open the board: "));
+    }
+
+    #[test]
+    fn popups_are_shown_unless_the_flag_or_the_variable_says_not() {
+        assert!(shows_popups(false, None));
+        assert!(!shows_popups(true, None));
+        for off in ["0", "off", "No", " false "] {
+            assert!(!shows_popups(false, Some(off)), "{off}");
+        }
+        assert!(shows_popups(false, Some("1")));
+        assert!(shows_popups(false, Some("")), "an empty variable is no word");
+        let mut quiet = Osd { quiet: true, ..Osd::default() };
+        quiet.show(ICON_LAYER, "Symbols layer", LAYER_MS);
+        assert!(quiet.children.is_empty(), "nothing run");
     }
 }
