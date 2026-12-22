@@ -21,7 +21,7 @@ JayOS builds the release its recipe pins and vendors the same one
 | `osd-icons.txt` | The icon names `jayos-moonlander-osd` hands the desktop's `osd.sh show`. JayOS's OSD draws a glyph and a colour for each, and its suite holds that to this list. | generated |
 | `steps.txt` | The verbs of `packaging/steps.sh` and their arguments: everything JayOS's recipe calls. | generated |
 | `files.txt` | Every path the package installs, relative to `/`. JayOS reads it for where the commands and the udev rule are; `tests/shell/test-packaging.sh` holds `steps.sh package` to it exactly, both ways. | hand |
-| `runtime.txt` | The files `jayos-moonlander-osd` writes and reads under the runtime directory, and the one desktop program it runs. `tests/shell/test-osd.sh` holds the daemon to it. | hand |
+| `runtime.txt` | The files `jayos-moonlander-osd` writes and reads under the runtime directory, the socket it serves for `jayos-moonlander`'s verbs, and the one desktop program it runs. `tests/shell/test-osd.sh` and `tests/shell/test-direct.sh` hold the daemon to it. | hand |
 
 The generated files are made by `tools/contract.sh`, which reads the code
 rather than describing it, and which fails when any of them differs from

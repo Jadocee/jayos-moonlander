@@ -16,7 +16,7 @@
 //! request a connection: a line, at most `MAX_REQUEST` bytes, and a line of
 //! JSON back.
 //!
-//! THE REQUESTS (contract/runtime.txt lists them):
+//! THE REQUESTS (contract/runtime.txt names this file for them):
 //!
 //! ```text
 //! status
