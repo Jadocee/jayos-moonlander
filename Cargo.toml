@@ -17,8 +17,8 @@ resolver = "3"
 repository = "https://github.com/Jadocee/jayos-moonlander"
 
 [dependencies]
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 libc = "0.2.191"
 # SQLite, for jayos-keymapp-layers. Keymapp keeps the layout it flashed in its
 # own database and that is the only local source for the layer NAMES; the shell
