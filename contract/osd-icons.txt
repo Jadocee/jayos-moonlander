@@ -3,3 +3,4 @@
 moonlander
 moonlander-off
 moonlander-layer
+moonlander-flash

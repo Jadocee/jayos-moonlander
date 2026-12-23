@@ -7,6 +7,8 @@ layer
 unset-layer
 brightness
 color
+key-color
+status-led
 connect
 disconnect
 access

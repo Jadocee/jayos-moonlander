@@ -134,11 +134,11 @@ step_check() {
     # for nothing it tests.
     ( cd "$ROOT" && cargo test --frozen ) || die "the crate's tests failed"
     # And the release binaries and the CLI themselves, run the way JayOS runs
-    # them: against a stand-in kontroll, a fake USB tree and a fake Keymapp,
-    # never the machine's. A 2 is a failure here -- a suite saying it examined
-    # nothing, over binaries that were just built -- since python3, which the
-    # fake Keymapp needs, is in this recipe's checkdepends.
-    for suite in test-cli.sh test-layers.sh test-osd.sh; do
+    # them: against a stand-in kontroll, a fake USB tree, a fake Keymapp and a
+    # fake board on a pty, never the machine's. A 2 is a failure here -- a
+    # suite saying it examined nothing, over binaries that were just built --
+    # since python3, which the fakes need, is in this recipe's checkdepends.
+    for suite in test-cli.sh test-layers.sh test-osd.sh test-direct.sh; do
         [[ -f "$ROOT/tests/shell/$suite" ]] || die "no tests/shell/$suite to run the build against"
         JAYOS_MOONLANDER_BIN_DIR="$ROOT/target/release" bash "$ROOT/tests/shell/$suite"
         status=$?

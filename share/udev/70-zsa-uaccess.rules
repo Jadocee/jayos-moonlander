@@ -7,15 +7,21 @@
 # 2026-10-26 -- so the rule arrives when the setup is run and not before. Until 2026-11-12 JayOS's root helper wrote it into
 # /etc/udev/rules.d (jayos-app-install's zsa-rule verb, now gone); a copy left
 # there masks this one by basename and says the same. Keymapp has to open the
-# keyboard to read its layer, light it or flash it, and kontroll, the layer
-# popups and JayOS's held-Super panel all ask Keymapp. `jayos-moonlander
-# access` says which rule opens it.
+# keyboard to read its layer, light it or flash it, and so do kontroll 2 and
+# jayos-moonlander-osd's own connection to it, which need no Keymapp.
+# `jayos-moonlander access` says which rule opens it.
 #
-# WHY THIS AND NOT ZSA's OWN. Keymapp's AUR package, zsa-keymapp-bin, depends on
-# zsa-udev, whose rules give the keyboard to the group plugdev. Arch does not
-# create that group, so on a stock machine they open the keyboard to nobody,
-# and Keymapp starts and cannot see it -- which reads as a keyboard that is not
-# plugged in. Read from the AUR's files on 2026-10-21.
+# WHY THIS BESIDE ZSA's OWN. Arch's zsa-udev, in extra, which Keymapp's AUR
+# package zsa-keymapp-bin depends on, installs the rules of ZSA's wally at
+# commit bceec97: 50-oryx.rules tags the board's raw HID node uaccess, as this
+# file does, and 50-wally.rules tags the STM32 DFU bootloader uaccess and
+# opens the Voyager's USB device to every account with MODE 0666. Where it is
+# installed the two agree, and this is redundant and harmless. It is here
+# because zsa-udev arrives only with Keymapp, and the board's own connection
+# -- jayos-moonlander-osd's, and kontroll 2's -- needs no Keymapp: a machine
+# that never installs it would open the board to nobody, which reads as a
+# keyboard that is not plugged in. Read from Arch's zsa-udev recipe and
+# wally's rules at that commit; no udev has run either file here.
 #
 # uaccess, as JayOS's 70-dualsense-hidraw.rules does and for its reasons:
 # logind gives the seated user an ACL on the node and takes it back at logout,

@@ -14,7 +14,7 @@
 //! 2026-11-12 (docs/MOONLANDER.md), and the script names below are JayOS's,
 //! under `config/common/scripts/` there.
 //!
-//! TWO SOURCES, BECAUSE ONE OF THEM IS OPTIONAL
+//! THREE SOURCES, AND ONLY THE FIRST IS ALWAYS THERE
 //!
 //! Plugged in and unplugged come from the kernel. A device under
 //! /sys/bus/usb/devices whose idVendor is 3297 is a ZSA keyboard -- the id
@@ -23,11 +23,48 @@
 //! attributes are readable by everyone, so this half needs no Keymapp, no
 //! kontroll and no udev rule, and works on a machine with none of them.
 //!
-//! The layer comes from Keymapp, because nothing else on this side of the
-//! cable knows it. Keymapp's API answers `GetStatus` with the keyboard it is
-//! connected to and that keyboard's current layer. With Keymapp not running,
-//! or its API not started -- it is off until it is switched on in Keymapp's
-//! settings -- there are no layer popups, and the plug popups go on.
+//! The layer comes from Keymapp's API or from the board itself. Keymapp's API
+//! answers `GetStatus` with the keyboard it is connected to and that
+//! keyboard's current layer, and is off until it is switched on in Keymapp's
+//! settings. The board's own connection is its raw HID interface, which
+//! Keymapp and kontroll 2 speak too: paired, the board says its layer each
+//! time it changes, and takes the commands jayos-moonlander sends through
+//! the socket below. With neither, there are no layer popups, and the plug
+//! popups go on.
+//!
+//! WHICH ONE: THE TRANSPORT. JAYOS_MOONLANDER_TRANSPORT, or `--transport=`,
+//! which wins: `auto`, the default, `keymapp` or `direct`. `keymapp` is the
+//! daemon before 1.1.0, Keymapp's API alone. `direct` is the board's own
+//! connection alone. `auto` keeps Keymapp's API wherever it answers with the
+//! board, which is the path every earlier release took, and uses the board's
+//! own connection where it does not: Keymapp not running, its API off, or
+//! Keymapp 2.x on Linux with no API at all, which nobody here could rule out.
+//! While the board's own connection is up, Keymapp is asked again every
+//! `RESCAN_EVERY`, and taken back to where it answers with the board. An
+//! unknown value is `auto`, said on stderr: a daemon that refused to start
+//! over a typo would leave the popups off for the session.
+//!
+//! THE BOARD'S OWN CONNECTION (src/oryx.rs, src/hidraw.rs, src/session.rs).
+//! The raw HID node is found through /sys/class/hidraw, opened, and the
+//! handshake run as kontroll 2 runs it; then the board's LAYER events are
+//! read as they come, and nothing is polled. KEYSTROKES ARE NEVER READ: while
+//! paired, the board reports every key pressed to every reader of the node,
+//! and those reports are dropped at their first byte (src/oryx.rs says how,
+//! and the tests hold it). A failure is tried again after `RETRY_FIRST`,
+//! doubling to `RETRY_LAST`, and at once when the bus changes; where Keymapp
+//! is running and the board will not open, answer or pair, the reason given
+//! is "Keymapp has the board" -- its live view holds the board's one session
+//! -- and the backoff is what keeps this from taking it back every second.
+//! When the clocks say the machine slept (session::SleepWatch), the board is
+//! paired again: it may have reset, and its pairing lapses unsaid.
+//!
+//! THE SOCKET (src/control.rs). `$XDG_RUNTIME_DIR/jayos-moonlander/
+//! board.sock`, 0600 in a 0700 directory, answering only this account: the
+//! board's commands over the session this daemon keeps, for jayos-moonlander's
+//! verbs, and `status`. Under Keymapp's API, or with no session, a command is
+//! answered as one to send another way, and the verb goes through kontroll as
+//! it always did. `--probe` serves no socket. `jayos-moonlander-osd ask
+//! <request>` is the client.
 //!
 //! NOT POLLED FOR A KEYBOARD THAT IS NOT THERE
 //!
@@ -39,7 +76,7 @@
 //! no /dev/bus/usb, as in a container -- it reads the bus every
 //! `RESCAN_BLIND`, which is the same answer later.
 //!
-//! THE LAYER IS POLLED, AND WHY NOT THROUGH KONTROLL
+//! UNDER KEYMAPP'S API THE LAYER IS POLLED, AND WHY NOT THROUGH KONTROLL
 //!
 //! The API has no event to wait on: `GetStatus` is its only read
 //! (proto/keymapp.proto in kontroll 1.0.4), so the layer has to be asked for,
@@ -83,10 +120,19 @@
 //!
 //! What is already there when the daemon starts: a keyboard plugged in before
 //! login, and the layer it is on. And the first layer after a gap -- a
-//! keyboard plugged back in, Keymapp started, its API switched on -- which is
-//! adopted silently, because a reading with nothing before it is not a change
-//! anyone made. A keyboard that is plugged in says so; the layer it comes up
-//! on is the one it always comes up on.
+//! keyboard plugged back in, Keymapp started, its API switched on, the board
+//! paired again -- which is adopted silently, because a reading with nothing
+//! before it is not a change anyone made. A keyboard that is plugged in says
+//! so; the layer it comes up on is the one it always comes up on. The one
+//! exception is a board whose firmware says no layer at pairing, firmware23
+//! and 24: its first LAYER event is a key somebody pressed, and is announced.
+//!
+//! NAMES ARE FETCHED BESIDE THE LOOP. jayos-keymapp-layers reads Keymapp's
+//! database, and with JAYOS_MOONLANDER_ORYX set may ask Oryx over the
+//! network, so it runs on a thread of its own once a source answers, and a
+//! layer due to be said waits up to `SAY_WAIT` for the names. Run in the
+//! loop, a slow answer held the board's reports in the kernel's queue, which
+//! keeps 64 and drops the oldest.
 //!
 //! STDOUT STAYS EMPTY, as jayos-lock-osd's does: this runs for the session, and
 //! what it produces is the OSD and three files under the runtime directory:
@@ -116,6 +162,24 @@
 //! layer this would announce within `SAID_FOR` of that note is not said a
 //! second time.
 //!
+//! QUIET. `--no-popups`, or JAYOS_MOONLANDER_POPUPS=0, runs everything but
+//! the popups: the board's own connection, the files and the socket. JayOS
+//! runs the daemon for its popups, and a shell that wants the connection --
+//! the board's colour, its status LEDs, its layer for the lock screen and
+//! the panel -- with its popups turned off has this to run it with.
+//!
+//! A BOOTLOADER IS NOT A KEYBOARD. To be flashed a ZSA keyboard restarts
+//! into its bootloader: ZSA's own, whose product ids zapp lists -- 3297:2003
+//! for the Moonlander -- or the STM32 DFU, 0483:df11, which a Moonlander
+//! without ZSA's has. Neither types or has layers, and its coming was a
+//! keyboard going and another coming, two popups that were both untrue. So a
+//! keyboard's leaving is said `RESET_WAIT` late, and where a bootloader comes
+//! in that time the popup is "Moonlander ready to flash"; where the keyboard
+//! comes back within `FLASHED_WITHIN` of its bootloader leaving, "Moonlander
+//! flashed". The STM32 DFU can be any STM32 device's, and is the keyboard's
+//! only where one has just left. In reset mode the status and the layer file
+//! say so, and the board is not plugged in.
+//!
 //! A BOARD USBGUARD HAS BLOCKED IS NOT PLUGGED IN
 //!
 //! Its `authorized` reads 0 until it is allowed, and it sends nothing until
@@ -124,6 +188,10 @@
 //! bus is read every `HELD_BACK_EVERY` while it waits, because allowing it
 //! makes no node for inotify to see.
 
+use jayos_moonlander::control::{self, Request};
+use jayos_moonlander::hidraw::{self, Link};
+use jayos_moonlander::oryx::{self, Model};
+use jayos_moonlander::session::{self, Failure, Happened, Session, SleepWatch};
 use jayos_moonlander::support::{self, cli, emit, paths, proc, store, sysfs};
 
 use serde_json::Value;
@@ -131,16 +199,21 @@ use std::collections::BTreeMap;
 use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// ZSA Technology Labs' USB vendor id, as sysfs writes it.
 const ZSA_VENDOR: &str = "3297";
+
+/// STMicroelectronics' vendor id, as sysfs writes it: the STM32 DFU
+/// bootloader's.
+const STM32_VENDOR: &str = "0483";
 
 /// What a ZSA keyboard is called when it does not say.
 const UNNAMED: &str = "ZSA keyboard";
@@ -195,9 +268,27 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// stuck, and the next question is a fresh connection anyway.
 const CALL_LIMIT: Duration = Duration::from_secs(1);
 
-/// How long the layer names may take. jayos-keymapp-layers waits up to 1.5
-/// seconds for Keymapp to let go of its database, so this is longer than that.
-const NAMES_LIMIT: Duration = Duration::from_secs(3);
+/// How long the layer names may take, on their own thread. jayos-keymapp-
+/// layers waits up to 1.5 seconds for Keymapp to let go of its database, and
+/// gives Oryx six where it is asked; this is longer than both.
+const NAMES_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long a layer due to be said waits for names still being fetched,
+/// before it is said by its number.
+const SAY_WAIT: Duration = Duration::from_secs(3);
+
+/// How often the loop looks again while names are being fetched.
+const NAMES_LOOK: Duration = Duration::from_millis(100);
+
+/// The board's own connection is tried again this long after a failure,
+/// doubling each time up to `RETRY_LAST`. A board another program holds is
+/// not asked every second; a hotplug event asks again at once.
+const RETRY_FIRST: Duration = Duration::from_secs(2);
+const RETRY_LAST: Duration = Duration::from_secs(60);
+
+/// The reason given where the board will not open, answer or pair while
+/// Keymapp is running: its live view holds the board's one session.
+const KEYMAPP_HAS_IT: &str = "Keymapp has the board";
 
 /// How long a switch moonlander.sh made and said counts as said. Its note is
 /// written as it switches; the reading of that layer arrives at the next
@@ -209,12 +300,14 @@ const SAID_FOR: Duration = Duration::from_secs(5);
 const LAYER_MS: &str = "1200";
 const PLUG_MS: &str = "2000";
 
-/// The OSD's names for the three popups, which OsdModel.ts maps to glyphs.
-/// `-off` is what makes the unplugged one red there, as it does for caps lock
-/// turning off.
+/// The OSD's names for the popups, which OsdModel.ts maps to glyphs. `-off`
+/// is what makes the unplugged one red there, as it does for caps lock
+/// turning off; `-flash` is a keyboard in its bootloader, ready to be
+/// flashed, and its return is said as plugged in.
 const ICON_PLUGGED: &str = "moonlander";
 const ICON_UNPLUGGED: &str = "moonlander-off";
 const ICON_LAYER: &str = "moonlander-layer";
+const ICON_FLASH: &str = "moonlander-flash";
 
 /// What the status file says between the claim and the first look at the bus.
 /// Written before the pid for the reason jayos-lock-osd's LOOKING_STATUS gives:
@@ -253,19 +346,32 @@ fn board_name(product: Option<String>) -> String {
 }
 
 /// One look at the bus: every ZSA keyboard on it, by its sysfs name (`1-4.2`)
-/// with the name it gives itself, and whether one is waiting for USBGuard to
-/// allow it.
+/// with the name it gives itself and its product id, every device in reset
+/// mode, and whether a keyboard is waiting for USBGuard to allow it.
 #[derive(Debug, Default)]
 struct Bus {
     boards: BTreeMap<String, String>,
+    pids: BTreeMap<String, u16>,
+    /// The bootloaders a ZSA keyboard restarts into to be flashed, by port:
+    /// ZSA's own, with the model its product id says, and the generic STM32
+    /// DFU, which says none -- any STM32 device can be one.
+    resetting: BTreeMap<String, Option<Model>>,
     held_back: bool,
 }
 
-/// Read the bus once for both answers, which were two walks of it.
+/// A product id as sysfs writes it, four hexadecimal digits.
+fn pid_at(at: &Path) -> Option<u16> {
+    sysfs::read(at.join("idProduct")).and_then(|p| u16::from_str_radix(&p, 16).ok())
+}
+
+/// Read the bus once for every answer, which were two walks of it.
 ///
 /// An entry with a colon is one of a device's interfaces, not a device, and
 /// has no idVendor of its own. A device that disappears between the listing
-/// and the read is simply not there, which is what it is.
+/// and the read is simply not there, which is what it is. A ZSA device whose
+/// product id is one of ZSA's bootloaders' is no keyboard (the header's A
+/// BOOTLOADER IS NOT A KEYBOARD); one with no product id to read is taken
+/// for the keyboard it has always been taken for.
 fn look(root: &Path) -> Bus {
     let dir = root.join("sys/bus/usb/devices");
     let mut bus = Bus::default();
@@ -274,41 +380,164 @@ fn look(root: &Path) -> Bus {
             continue;
         }
         let at = dir.join(&name);
-        if sysfs::read(at.join("idVendor")).as_deref() != Some(ZSA_VENDOR) {
+        let vendor = sysfs::read(at.join("idVendor"));
+        let pid = pid_at(&at);
+        if vendor.as_deref() == Some(STM32_VENDOR) && pid == Some(oryx::STM32_DFU) {
+            bus.resetting.insert(name, None);
+            continue;
+        }
+        if vendor.as_deref() != Some(ZSA_VENDOR) {
+            continue;
+        }
+        if let Some(model) = pid.and_then(Model::from_bootloader_pid) {
+            bus.resetting.insert(name, Some(model));
             continue;
         }
         if sysfs::read(at.join("authorized")).as_deref() == Some("0") {
             bus.held_back = true;
             continue;
         }
-        bus.boards.insert(name, board_name(sysfs::read(at.join("product"))));
+        bus.boards.insert(name.clone(), board_name(sysfs::read(at.join("product"))));
+        if let Some(pid) = pid {
+            bus.pids.insert(name, pid);
+        }
     }
     bus
 }
 
-/// The popups one look at the bus calls for, after the one before it.
+/// How long a keyboard's disconnect is held back, in case a bootloader takes
+/// its place: the board restarts into one in about a second when its reset
+/// key is pressed or a flasher asks it to.
+const RESET_WAIT: Duration = Duration::from_millis(1500);
+
+/// How long after a bootloader leaves a keyboard coming back is the flashed
+/// board, rather than one plugged in.
+const FLASHED_WITHIN: Duration = Duration::from_secs(30);
+
+/// A keyboard whose disconnect is held back.
+#[derive(Debug, Clone, PartialEq)]
+struct Gone {
+    name: String,
+    model: Option<Model>,
+    until: Instant,
+}
+
+/// The popups the bus calls for, look by look: a keyboard plugged in or
+/// unplugged, and a keyboard restarted into its bootloader to be flashed and
+/// back -- which is "ready to flash" and "flashed", not a keyboard going and
+/// another coming.
 ///
 /// The first look has nothing before it and calls for none: a keyboard
 /// plugged in before the daemon started was not plugged in by anyone just
-/// now. Unplugged before plugged, so a keyboard moved to another port within
-/// one look ends on the popup that is true.
-fn plug_popups(
-    before: Option<&BTreeMap<String, String>>,
-    now: &BTreeMap<String, String>,
-) -> Vec<(&'static str, String)> {
-    let Some(before) = before else { return Vec::new() };
-    let mut out = Vec::new();
-    for (port, name) in before {
-        if !now.contains_key(port) {
-            out.push((ICON_UNPLUGGED, format!("{name} disconnected")));
+/// now. A keyboard that leaves is said `RESET_WAIT` later, unless a
+/// bootloader comes for it first; a keyboard that comes says what is held
+/// back first, so a keyboard moved to another port ends on the popup that is
+/// true. The STM32 DFU is any STM32 device's bootloader, and is a keyboard
+/// in reset mode only where one has just left the bus.
+#[derive(Debug, Default)]
+struct PlugWatch {
+    before: Option<BTreeMap<String, String>>,
+    models_before: BTreeMap<String, Option<Model>>,
+    resets_before: BTreeMap<String, Option<Model>>,
+    /// Each device in reset mode taken for a keyboard's: its name and model.
+    resetting: BTreeMap<String, (String, Option<Model>)>,
+    gone: Vec<Gone>,
+    /// A bootloader that left, a keyboard expected back.
+    flashing: Option<(Option<Model>, Instant)>,
+}
+
+/// A model's name, or a ZSA keyboard's where none is known.
+fn model_name(model: Option<Model>) -> &'static str {
+    model.map_or(UNNAMED, Model::name)
+}
+
+impl PlugWatch {
+    fn look(&mut self, bus: &Bus, now: Instant) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        let models_now: BTreeMap<String, Option<Model>> = bus
+            .boards
+            .keys()
+            .map(|port| (port.clone(), bus.pids.get(port).and_then(|pid| Model::from_pid(*pid))))
+            .collect();
+        let Some(before) = self.before.replace(bus.boards.clone()) else {
+            for (port, model) in &bus.resetting {
+                if let Some(model) = model {
+                    self.resetting.insert(port.clone(), (model.name().to_string(), Some(*model)));
+                }
+            }
+            self.models_before = models_now;
+            self.resets_before = bus.resetting.clone();
+            return out;
+        };
+        for (port, name) in &before {
+            if !bus.boards.contains_key(port) {
+                let model = self.models_before.get(port).copied().flatten();
+                self.gone.push(Gone { name: name.clone(), model, until: now + RESET_WAIT });
+            }
         }
-    }
-    for (port, name) in now {
-        if !before.contains_key(port) {
-            out.push((ICON_PLUGGED, format!("{name} connected")));
+        for (port, model) in &bus.resetting {
+            if self.resets_before.contains_key(port) {
+                continue;
+            }
+            // The keyboard that left for it, where one did: its leaving was
+            // the reset, and is not said.
+            let left = (!self.gone.is_empty()).then(|| self.gone.remove(0));
+            let model = model.or(left.as_ref().and_then(|g| g.model));
+            let name = match (model, &left) {
+                (Some(model), _) => model.name().to_string(),
+                (None, Some(gone)) => gone.name.clone(),
+                // An STM32 DFU nothing left the bus for: another device's.
+                (None, None) => continue,
+            };
+            out.push((ICON_FLASH, format!("{name} ready to flash")));
+            self.resetting.insert(port.clone(), (name, model));
         }
+        for port in self.resets_before.keys() {
+            if !bus.resetting.contains_key(port) {
+                if let Some((_, model)) = self.resetting.remove(port) {
+                    self.flashing = Some((model, now));
+                }
+            }
+        }
+        let came: Vec<&String> =
+            bus.boards.keys().filter(|port| !before.contains_key(*port)).collect();
+        if !came.is_empty() {
+            out.extend(self.say_gone(None));
+        }
+        for port in came {
+            let flashed = self.flashing.filter(|(_, at)| now.duration_since(*at) <= FLASHED_WITHIN);
+            if let Some((model, _)) = flashed {
+                self.flashing = None;
+                let model = models_now.get(port).copied().flatten().or(model);
+                out.push((ICON_PLUGGED, format!("{} flashed", model_name(model))));
+            } else {
+                out.push((ICON_PLUGGED, format!("{} connected", bus.boards[port])));
+            }
+        }
+        self.models_before = models_now;
+        self.resets_before = bus.resetting.clone();
+        out
     }
-    out
+
+    /// The disconnects held back whose time has come by `now`, or every one
+    /// with None.
+    fn say_gone(&mut self, now: Option<Instant>) -> Vec<(&'static str, String)> {
+        let (due, kept): (Vec<Gone>, Vec<Gone>) = std::mem::take(&mut self.gone)
+            .into_iter()
+            .partition(|g| now.is_none_or(|now| now >= g.until));
+        self.gone = kept;
+        due.into_iter().map(|g| (ICON_UNPLUGGED, format!("{} disconnected", g.name))).collect()
+    }
+
+    /// When the next held-back disconnect is due.
+    fn next_due(&self) -> Option<Instant> {
+        self.gone.iter().map(|g| g.until).min()
+    }
+
+    /// The name of a keyboard in reset mode now, where there is one.
+    fn in_reset(&self) -> Option<&str> {
+        self.resetting.values().next().map(|(name, _)| name.as_str())
+    }
 }
 
 /// inotify on /dev/bus/usb: the directory itself for a bus appearing, and
@@ -355,55 +584,40 @@ impl Hotplug {
         }
     }
 
-    /// Wait up to `timeout` for a device node to come or go. True if one did.
-    fn wait(&self, timeout: Duration) -> bool {
-        let mut fds =
-            [libc::pollfd { fd: self.file.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
-        let ms = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
-        // SAFETY: one pollfd, and a count of one; poll writes only revents.
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, ms) };
-        if ready <= 0 {
-            // A timeout, or a signal during the wait. Either way the loop
-            // goes round and asks again when it has to.
-            return false;
-        }
-        // Drained, so the next wait waits. The events say which node, and
-        // nothing here needs to know: the bus is read again either way.
+    fn fd(&self) -> RawFd {
+        self.file.as_raw_fd()
+    }
+
+    /// The events read and thrown away, once poll has said there are some,
+    /// so the next wait waits. They say which node, and nothing here needs to
+    /// know: the bus is read again either way.
+    fn drain(&self) {
         let mut buffer = [0u8; 4096];
         while matches!((&self.file).read(&mut buffer), Ok(n) if n > 0) {}
         self.watch_buses();
-        true
     }
 }
 
-/// What the loop waits on between looks: hotplug events when inotify could
-/// watch the bus, or plain time when it could not.
-enum Waiter {
-    Hotplug(Hotplug),
-    Blind,
-}
-
-impl Waiter {
-    fn new(root: &Path) -> Self {
-        Hotplug::new(&root.join("dev/bus/usb")).map_or(Waiter::Blind, Waiter::Hotplug)
+/// Waits up to `timeout` for any of `fds` to be readable -- or to have ended,
+/// which reading says -- and answers for each. With none, it sleeps: no
+/// /dev/bus/usb to watch, and nothing else open.
+fn poll_fds(fds: &[RawFd], timeout: Duration) -> Vec<bool> {
+    if fds.is_empty() {
+        std::thread::sleep(timeout);
+        return Vec::new();
     }
-
-    fn rescan_every(&self) -> Duration {
-        match self {
-            Waiter::Hotplug(_) => RESCAN_EVERY,
-            Waiter::Blind => RESCAN_BLIND,
-        }
+    let mut polls: Vec<libc::pollfd> =
+        fds.iter().map(|&fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
+    let ms = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
+    // SAFETY: `polls` holds `polls.len()` pollfds, and poll writes only their
+    // revents.
+    let ready = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, ms) };
+    if ready <= 0 {
+        // A timeout, or a signal during the wait. Either way the loop goes
+        // round and asks again when it has to.
+        return vec![false; fds.len()];
     }
-
-    fn wait(&self, timeout: Duration) -> bool {
-        match self {
-            Waiter::Hotplug(h) => h.wait(timeout),
-            Waiter::Blind => {
-                std::thread::sleep(timeout);
-                false
-            }
-        }
-    }
+    polls.iter().map(|p| p.revents != 0).collect()
 }
 
 // ── Keymapp's API ───────────────────────────────────────────────────────────
@@ -793,14 +1007,19 @@ fn ask(socket: &Path) -> Result<Status, String> {
 struct Layers {
     current: Option<i32>,
     pending: Option<(i32, Instant)>,
+    /// A source is connected and has not said its layer: the first it says
+    /// is a change, not a reading to adopt.
+    primed: bool,
 }
 
 impl Layers {
     /// One reading, or None for a gap: Keymapp not answering, connected to
-    /// no keyboard, or reporting no layer. Returns the layer to announce.
+    /// no keyboard, or reporting no layer; the board's own connection down or
+    /// pairing. Returns the layer to announce.
     ///
     /// A gap forgets the layer, so the first reading after it is adopted
-    /// rather than announced (the header's WHAT IS NEVER ANNOUNCED). A
+    /// rather than announced (the header's WHAT IS NEVER ANNOUNCED) -- unless
+    /// `prime` said a source is there whose first word will be a change. A
     /// reading that differs from the current layer is announced once the same
     /// value has been read for `SETTLE`; one that changes again before then
     /// starts the wait over, and one that returns to the current layer drops
@@ -810,9 +1029,10 @@ impl Layers {
             *self = Layers::default();
             return None;
         };
-        if self.current.is_none() || self.current == Some(layer) {
+        if (self.current.is_none() && !self.primed) || self.current == Some(layer) {
             self.current = Some(layer);
             self.pending = None;
+            self.primed = false;
             return None;
         }
         match self.pending {
@@ -822,6 +1042,7 @@ impl Layers {
                 }
                 self.current = Some(layer);
                 self.pending = None;
+                self.primed = false;
                 Some(layer)
             }
             _ => {
@@ -829,6 +1050,80 @@ impl Layers {
                 None
             }
         }
+    }
+
+    /// A source is connected and has said no layer yet: firmware23 and 24
+    /// say none at pairing, so the first they say is somebody's key. With a
+    /// layer already known there is nothing to prime.
+    fn prime(&mut self) {
+        if self.current.is_none() {
+            self.primed = true;
+        }
+    }
+
+    /// When a layer being read will have stayed for `SETTLE`: over the
+    /// board's own connection nothing is polled, so the loop has to wake then
+    /// to say it.
+    fn settle_at(&self) -> Option<Instant> {
+        self.pending.map(|(_, since)| since + SETTLE)
+    }
+}
+
+/// The layer names, fetched on a thread of their own once a source answers
+/// (the header's NAMES ARE FETCHED BESIDE THE LOOP) and kept until the next
+/// gap.
+#[derive(Default)]
+struct Names {
+    have: Option<Vec<String>>,
+    job: Option<mpsc::Receiver<Vec<String>>>,
+}
+
+impl Names {
+    /// Starts the fetch, where there are no names and none is under way.
+    fn want(&mut self) {
+        if self.have.is_some() || self.job.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let started = std::thread::Builder::new().name("names".into()).spawn(move || {
+            let _ = tx.send(layer_names());
+        });
+        match started {
+            Ok(_) => self.job = Some(rx),
+            // No thread to be had: numbers, rather than a fetch in the loop.
+            Err(_) => self.have = Some(Vec::new()),
+        }
+    }
+
+    /// The fetch's answer, where it has come.
+    fn poll(&mut self) {
+        let Some(job) = &self.job else { return };
+        match job.try_recv() {
+            Ok(names) => {
+                self.have = Some(names);
+                self.job = None;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.have = Some(Vec::new());
+                self.job = None;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    /// A gap: the layout may change before the next source answers. A fetch
+    /// under way finishes on its thread and its answer goes nowhere.
+    fn forget(&mut self) {
+        self.have = None;
+        self.job = None;
+    }
+
+    fn loading(&self) -> bool {
+        self.job.is_some()
+    }
+
+    fn get(&self) -> &[String] {
+        self.have.as_deref().unwrap_or(&[])
     }
 }
 
@@ -849,16 +1144,25 @@ fn bin_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/usr/bin"))
 }
 
-/// The layer names Keymapp flashed, from jayos-keymapp-layers' envelope, or none.
+/// The layer names, from jayos-keymapp-layers' envelope, or none.
 ///
-/// Asked once a layer is first announced after a gap and kept until the
-/// next gap: the layout changes only when Keymapp flashes one, and flashing
-/// restarts the keyboard, which is a gap.
+/// Asked once a source answers after a gap, on `Names`' thread, and kept
+/// until the next gap: the layout changes only when a flash puts another on
+/// the board, and flashing restarts the keyboard, which is a gap. The helper
+/// is handed this process's environment, JAYOS_MOONLANDER_ORYX among it.
 fn layer_names() -> Vec<String> {
     let helper = bin_dir().join("jayos-keymapp-layers");
-    let Ok(out) = proc::output_within(&helper, &[], NAMES_LIMIT) else { return Vec::new() };
+    let env: &[(&str, &str)] =
+        if ORYX.get() == Some(&true) { &[("JAYOS_MOONLANDER_ORYX", "1")] } else { &[] };
+    let Ok(out) = proc::output_within_env(&helper, &[], env, NAMES_LIMIT) else {
+        return Vec::new();
+    };
     names_from(&out.stdout)
 }
+
+/// `--oryx`: the names' helper is asked to read Oryx too, as
+/// JAYOS_MOONLANDER_ORYX in this process's own environment already asks it.
+static ORYX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 fn names_from(envelope: &str) -> Vec<String> {
     serde_json::from_str::<Value>(envelope)
@@ -955,10 +1259,15 @@ fn osd_args(script: &Path, icon: &str, message: &str, ms: &str) -> Vec<String> {
 #[derive(Default)]
 struct Osd {
     children: Vec<Child>,
+    /// `--no-popups`: everything but the popup (the header's QUIET).
+    quiet: bool,
 }
 
 impl Osd {
     fn show(&mut self, icon: &str, message: &str, ms: &str) {
+        if self.quiet {
+            return;
+        }
         self.children.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         let script = paths::script("osd.sh");
         let mut command = Command::new("bash");
@@ -990,18 +1299,54 @@ fn write_status_in(dir: &Path, text: &str) {
     let _ = store::write_atomic(dir.join("status"), format!("{text}\n").as_bytes());
 }
 
+/// What the layer file, the status line, the probe and the socket's `status`
+/// say of the source the layer is read from.
+#[derive(Debug, Clone, PartialEq)]
+enum View {
+    /// Keymapp's API: its answer, or why there is none.
+    Keymapp(Result<Status, String>),
+    /// The board's own connection.
+    Direct(DirectState),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum DirectState {
+    /// The handshake is under way.
+    Pairing,
+    /// Paired, with the layer the board has said, where it has said one.
+    Ready(Option<u8>),
+    /// No connection, and why.
+    Down(String),
+}
+
+/// The layer file's reason while a board whose firmware says no layer at
+/// pairing has not changed layer since.
+const NO_LAYER_YET: &str = "the board says its layer when it next changes";
+
+const PAIRING: &str = "pairing with the board";
+
+const ENDED: &str = "the board's connection ended";
+
 /// The `layer` file's line: the header's THE LAYER FILE.
-fn layer_doc(plugged: bool, keymapp: &Result<Status, String>) -> String {
+fn layer_doc(plugged: bool, view: &View, idle: &str) -> String {
     let (layer, why) = if !plugged {
-        (None, "no ZSA keyboard plugged in".to_string())
+        (None, idle.to_string())
     } else {
-        match keymapp {
-            Ok(Status { keyboard: Some(board), .. }) if board.layer >= 0 => {
+        match view {
+            View::Keymapp(Ok(Status { keyboard: Some(board), .. })) if board.layer >= 0 => {
                 (Some(board.layer), String::new())
             }
-            Ok(Status { keyboard: Some(_), .. }) => (None, "Keymapp reports no layer".to_string()),
-            Ok(_) => (None, "Keymapp is connected to no keyboard".to_string()),
-            Err(why) => (None, why.clone()),
+            View::Keymapp(Ok(Status { keyboard: Some(_), .. })) => {
+                (None, "Keymapp reports no layer".to_string())
+            }
+            View::Keymapp(Ok(_)) => (None, "Keymapp is connected to no keyboard".to_string()),
+            View::Keymapp(Err(why)) => (None, why.clone()),
+            View::Direct(DirectState::Ready(Some(layer))) => {
+                (Some(i32::from(*layer)), String::new())
+            }
+            View::Direct(DirectState::Ready(None)) => (None, NO_LAYER_YET.to_string()),
+            View::Direct(DirectState::Pairing) => (None, PAIRING.to_string()),
+            View::Direct(DirectState::Down(why)) => (None, why.clone()),
         }
     };
     serde_json::json!({"plugged": plugged, "layer": layer, "why": why}).to_string()
@@ -1024,21 +1369,392 @@ fn claim(dir: &Path, status: impl FnOnce(&Path), pid: impl FnOnce(&Path)) {
 
 /// One line saying what the daemon can see, for moonlander-osd.sh and doctor.
 /// Every line begins `running:`, which is the word those read; what follows
-/// says why a popup a person expected did not come.
-fn status_line(boards: &BTreeMap<String, String>, keymapp: &Result<Status, String>) -> String {
+/// says why a popup a person expected did not come, and "no layer popups"
+/// where none can, which JayOS's doctor shows as a note.
+fn status_line(boards: &BTreeMap<String, String>, view: &View, idle: &str) -> String {
     if boards.is_empty() {
-        return "running: no ZSA keyboard plugged in".to_string();
+        return format!("running: {idle}");
     }
     let names: Vec<&str> = boards.values().map(String::as_str).collect();
     let names = names.join(", ");
-    match keymapp {
-        Ok(Status { keyboard: Some(_), .. }) => {
+    match view {
+        View::Keymapp(Ok(Status { keyboard: Some(_), .. })) => {
             format!("running: {names} plugged in; layers from Keymapp")
         }
-        Ok(_) => format!(
+        View::Keymapp(Ok(_)) => format!(
             "running: {names} plugged in; Keymapp is connected to no keyboard, so no layer popups"
         ),
-        Err(why) => format!("running: {names} plugged in; no layer popups: {why}"),
+        View::Keymapp(Err(why)) | View::Direct(DirectState::Down(why)) => {
+            format!("running: {names} plugged in; no layer popups: {why}")
+        }
+        View::Direct(DirectState::Ready(Some(_))) => {
+            format!("running: {names} plugged in; layers from the board's own connection")
+        }
+        View::Direct(DirectState::Ready(None)) => format!(
+            "running: {names} plugged in; layers from the board's own connection, which says its layer when it next changes"
+        ),
+        View::Direct(DirectState::Pairing) => format!("running: {names} plugged in; {PAIRING}"),
+    }
+}
+
+/// The probe's line for what the source says.
+fn heard_line(view: &View, direct: Option<&Direct>) -> String {
+    match view {
+        View::Keymapp(Ok(Status { keyboard: Some(b), keymapp: v })) => {
+            format!("Keymapp {v}: {} on layer {}", b.name, b.layer)
+        }
+        View::Keymapp(Ok(Status { keymapp: v, .. })) => {
+            format!("Keymapp {v}: connected to no keyboard")
+        }
+        View::Keymapp(Err(why)) => why.clone(),
+        View::Direct(DirectState::Ready(layer)) => {
+            let (label, firmware, protocol) = match direct {
+                Some(d) => (
+                    d.iface.label.clone(),
+                    d.session
+                        .firmware
+                        .as_ref()
+                        .map_or("no Oryx serial".to_string(), |f| f.to_string()),
+                    d.session
+                        .protocol
+                        .map_or("no protocol version".to_string(), |p| format!("protocol {p}")),
+                ),
+                None => ("the board".to_string(), String::new(), String::new()),
+            };
+            let layer = layer.map_or(NO_LAYER_YET.to_string(), |l| format!("on layer {l}"));
+            format!("paired with {label} ({firmware}, {protocol}), {layer}")
+        }
+        View::Direct(DirectState::Pairing) => PAIRING.to_string(),
+        View::Direct(DirectState::Down(why)) => format!("the board's own connection: {why}"),
+    }
+}
+
+/// The socket's `status`: what the daemon reads the board through, and what
+/// it knows. `transport` is `keymapp` or `direct`, or null with nothing
+/// plugged in; `state` is `idle`, `pairing`, `ready` or `down`. A struct, so
+/// that its keys keep this order, `ok` first.
+#[derive(Debug, Default, serde::Serialize)]
+struct StatusReply {
+    ok: bool,
+    transport: Option<&'static str>,
+    state: &'static str,
+    board: Option<String>,
+    firmware: Option<String>,
+    protocol: Option<u8>,
+    layer: Option<i32>,
+    why: String,
+}
+
+fn status_reply(plugged: bool, view: &View, direct: Option<&Direct>, idle: &str) -> String {
+    let mut out = StatusReply { ok: true, state: "idle", ..StatusReply::default() };
+    if !plugged {
+        out.why = idle.to_string();
+        return serde_json::to_string(&out).unwrap_or_default();
+    }
+    match view {
+        View::Keymapp(answer) => {
+            out.transport = Some("keymapp");
+            match answer {
+                Ok(Status { keyboard: Some(b), .. }) => {
+                    out.state = "ready";
+                    out.board = Some(b.name.clone());
+                    out.firmware = Some(b.firmware.clone()).filter(|f| !f.is_empty());
+                    out.layer = Some(b.layer).filter(|l| *l >= 0);
+                }
+                Ok(_) => {
+                    out.state = "down";
+                    out.why = "Keymapp is connected to no keyboard".to_string();
+                }
+                Err(why) => {
+                    out.state = "down";
+                    out.why = why.clone();
+                }
+            }
+        }
+        View::Direct(state) => {
+            out.transport = Some("direct");
+            if let Some(d) = direct {
+                out.board = Some(d.iface.label.clone());
+                out.firmware = d.session.firmware.as_ref().map(|f| f.to_string());
+                out.protocol = d.session.protocol;
+            }
+            match state {
+                DirectState::Ready(layer) => {
+                    out.state = "ready";
+                    out.layer = layer.map(i32::from);
+                    if layer.is_none() {
+                        out.why = NO_LAYER_YET.to_string();
+                    }
+                }
+                DirectState::Pairing => {
+                    out.state = "pairing";
+                    out.why = PAIRING.to_string();
+                }
+                DirectState::Down(why) => {
+                    out.state = "down";
+                    out.why = why.clone();
+                }
+            }
+        }
+    }
+    serde_json::to_string(&out).unwrap_or_default()
+}
+
+// ── the transport ───────────────────────────────────────────────────────────
+
+/// Where the layer is read from: the header's WHICH ONE: THE TRANSPORT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    Auto,
+    Keymapp,
+    Direct,
+}
+
+impl Transport {
+    fn name(self) -> &'static str {
+        match self {
+            Transport::Auto => "auto",
+            Transport::Keymapp => "keymapp",
+            Transport::Direct => "direct",
+        }
+    }
+
+    /// `--transport=`'s value over JAYOS_MOONLANDER_TRANSPORT's, and a note
+    /// where the one given is none of the three.
+    fn chosen(flag: Option<&str>, variable: Option<&str>) -> (Transport, Option<String>) {
+        match flag.or(variable).map(str::trim).unwrap_or("") {
+            "" | "auto" => (Transport::Auto, None),
+            "keymapp" => (Transport::Keymapp, None),
+            "direct" => (Transport::Direct, None),
+            other => (
+                Transport::Auto,
+                Some(format!("transport {other:?} is not auto, keymapp or direct, so auto")),
+            ),
+        }
+    }
+}
+
+/// When the board's own connection is tried again after a failure.
+#[derive(Debug, Clone, Copy)]
+struct Retry {
+    at: Instant,
+    step: u32,
+}
+
+impl Retry {
+    fn new(now: Instant) -> Retry {
+        Retry { at: now, step: 0 }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        now >= self.at
+    }
+
+    fn failed(&mut self, now: Instant) {
+        self.at = now + backoff(self.step);
+        self.step = self.step.saturating_add(1);
+    }
+
+    fn succeeded(&mut self) {
+        self.step = 0;
+    }
+
+    /// The bus changed: look again now, keeping the backoff, so that a board
+    /// that still will not pair is not asked faster for it.
+    fn now(&mut self, now: Instant) {
+        self.at = now;
+    }
+}
+
+/// `RETRY_FIRST` doubled `step` times, and never more than `RETRY_LAST`.
+fn backoff(step: u32) -> Duration {
+    RETRY_FIRST.saturating_mul(1u32 << step.min(6)).min(RETRY_LAST)
+}
+
+/// The board's own connection, while there is one.
+struct Direct {
+    iface: hidraw::Interface,
+    link: Link,
+    session: Session,
+}
+
+impl Direct {
+    /// Sends `reports`; false where the connection has ended.
+    fn send(&mut self, reports: &[jayos_moonlander::oryx::Report]) -> bool {
+        reports.iter().all(|r| self.link.send(r).is_ok())
+    }
+
+    fn state(&self) -> DirectState {
+        if self.session.ready() {
+            DirectState::Ready(self.session.layer)
+        } else {
+            DirectState::Pairing
+        }
+    }
+}
+
+/// Where the layer comes from now. Leaving `Direct` drops it, which closes
+/// the board's node.
+enum Source {
+    /// Nothing answers yet: nothing plugged in, or each way still to try.
+    None,
+    Keymapp,
+    Direct(Box<Direct>),
+}
+
+/// What the source reads.
+enum Reading {
+    /// No layer: no source, or one that has none to give.
+    Gap,
+    /// A source is there and has not said its layer.
+    Unknown,
+    Layer(i32),
+}
+
+/// Whether a process called keymapp runs, by its name as the command's
+/// `pgrep -xi keymapp` asks, and only for which reason a failure gives.
+fn keymapp_running() -> bool {
+    sysfs::entry_names("/proc").iter().filter(|n| n.bytes().all(|b| b.is_ascii_digit())).any(
+        |pid| {
+            sysfs::read(format!("/proc/{pid}/comm"))
+                .is_some_and(|comm| comm.eq_ignore_ascii_case("keymapp"))
+        },
+    )
+}
+
+/// `why`, or Keymapp's having the board where Keymapp is running.
+fn held_or(why: &str, keymapp: bool) -> String {
+    if keymapp {
+        KEYMAPP_HAS_IT.to_string()
+    } else {
+        why.to_string()
+    }
+}
+
+/// Opens the first board's raw HID node and starts the handshake.
+fn connect(root: &Path, now: Instant) -> Result<Direct, String> {
+    let Some(iface) = hidraw::find(root).into_iter().next() else {
+        return Err(held_or(
+            "the board has no raw HID interface: its firmware may not be Oryx's",
+            keymapp_running(),
+        ));
+    };
+    let mut link = Link::open(&iface.node).map_err(|e| open_failure(&e, keymapp_running))?;
+    let (session, first) = Session::start(now);
+    for report in &first {
+        link.send(report).map_err(|e| format!("could not reach the board: {e}"))?;
+    }
+    Ok(Direct { iface, link, session })
+}
+
+/// Why the board's node would not open, in words; `keymapp` is asked only
+/// where the answer depends on it. A node closed to this account is the udev
+/// rule's to open, whoever else is running.
+fn open_failure(e: &io::Error, keymapp: impl Fn() -> bool) -> String {
+    match e.raw_os_error() {
+        Some(libc::EACCES | libc::EPERM) => "no udev rule opens the board to you".to_string(),
+        Some(libc::EBUSY) => held_or("another program has the board", keymapp()),
+        Some(libc::ENOENT) => held_or("the board's raw HID node is not there", keymapp()),
+        _ => format!("could not open the board: {e}"),
+    }
+}
+
+/// A handshake that failed, in words.
+fn failure_words(failure: Failure) -> String {
+    match failure {
+        Failure::NoAnswer => held_or("the board did not answer", keymapp_running()),
+        Failure::NotPaired => held_or("the board did not pair", keymapp_running()),
+        Failure::NotOryx => {
+            "the board's firmware was not built by Oryx, so nothing is sent to it".to_string()
+        }
+    }
+}
+
+/// When Keymapp is asked again after `answer`: the constants say why each.
+fn keymapp_again(answer: &Result<Status, String>, socket: &Path) -> Duration {
+    match answer {
+        Ok(Status { keyboard: Some(_), .. }) => ASK_EVERY,
+        Ok(_) => ASK_IDLE,
+        Err(_) if socket.exists() => ASK_IDLE,
+        Err(_) => ASK_RETRY,
+    }
+}
+
+/// Whether Keymapp's API is the source after `answer`: always under
+/// `keymapp`; under `auto`, where it answers with the board, and, once it is
+/// the source, for as long as it answers at all -- a Keymapp connected to no
+/// keyboard for a moment, after a plug, connects by itself.
+fn keymapp_keeps(transport: Transport, answer: &Result<Status, String>, on_keymapp: bool) -> bool {
+    let with_board = matches!(answer, Ok(Status { keyboard: Some(_), .. }));
+    transport == Transport::Keymapp || with_board || (on_keymapp && answer.is_ok())
+}
+
+/// What the files and the socket say, from the source and what was heard.
+fn view_of(
+    source: &Source,
+    keymapp: &Result<Status, String>,
+    down: &str,
+    transport: Transport,
+) -> View {
+    match source {
+        Source::Keymapp => View::Keymapp(keymapp.clone()),
+        Source::Direct(d) => View::Direct(d.state()),
+        Source::None if transport == Transport::Keymapp || down.is_empty() => {
+            View::Keymapp(keymapp.clone())
+        }
+        Source::None => View::Direct(DirectState::Down(down.to_string())),
+    }
+}
+
+/// One request from the socket, answered from `source`.
+fn serve(line: &str, source: &mut Source, down: &str, status: &str) -> String {
+    match control::parse(line) {
+        Err(why) => control::refused(&why),
+        Ok(Request::Status) => status.to_string(),
+        Ok(Request::Pair) => match source {
+            Source::Direct(d) => {
+                let again = d.session.pair_again(Instant::now());
+                if d.send(&again) {
+                    control::ok()
+                } else {
+                    control::refused(ENDED)
+                }
+            }
+            _ => control::elsewhere("this daemon has no connection of its own to a board"),
+        },
+        Ok(Request::Board(command)) => match source {
+            Source::Direct(d) => match d.session.can_command() {
+                Err(why) => control::elsewhere(&why),
+                Ok(()) => {
+                    match session::run(&mut d.link, &mut d.session, d.iface.model, &command) {
+                        Ok(()) => control::ok(),
+                        Err(why) => control::refused(&why),
+                    }
+                }
+            },
+            Source::Keymapp => {
+                control::elsewhere("this daemon reads the board through Keymapp's API")
+            }
+            Source::None if down.is_empty() => {
+                control::elsewhere("this daemon has no connection of its own to a board")
+            }
+            Source::None => control::elsewhere(down),
+        },
+    }
+}
+
+/// A layer, said: by the popup, unless moonlander.sh said it a moment ago.
+fn say(layer: i32, names: &[String], probe: bool, osd: &mut Osd) {
+    let note = read_note(&paths::run_dir("moonlander").join("announced"));
+    let message = layer_message(layer, names);
+    if said_already(&note, layer, support::now_unix()) {
+        if probe {
+            eprintln!("  {message}, said by moonlander.sh");
+        }
+    } else if probe {
+        eprintln!("  {message}");
+    } else {
+        osd.show(ICON_LAYER, &message, LAYER_MS);
     }
 }
 
@@ -1046,29 +1762,45 @@ fn status_line(boards: &BTreeMap<String, String>, keymapp: &Result<Status, Strin
 
 /// `files` is the directory the status and layer files go in, resolved once by
 /// main, which has made it already; None under `--probe`, which writes none.
-fn watch(probe: bool, files: Option<&Path>) -> ExitCode {
+/// `server` is the socket, which `--probe` does not serve.
+fn watch(
+    probe: bool,
+    files: Option<&Path>,
+    transport: Transport,
+    server: Option<control::Server>,
+    popups: bool,
+) -> ExitCode {
     let root = usb_root();
     let socket = keymapp_socket();
-    let waiter = Waiter::new(&root);
+    let hotplug = Hotplug::new(&root.join("dev/bus/usb"));
+    let rescan_every = if hotplug.is_some() { RESCAN_EVERY } else { RESCAN_BLIND };
     if probe {
-        match &waiter {
-            Waiter::Hotplug(_) => {
-                eprintln!("watching {} for hotplug", root.join("dev/bus/usb").display())
-            }
-            Waiter::Blind => eprintln!(
+        match &hotplug {
+            Some(_) => eprintln!("watching {} for hotplug", root.join("dev/bus/usb").display()),
+            None => eprintln!(
                 "cannot watch {}; reading the bus every {}s",
                 root.join("dev/bus/usb").display(),
                 RESCAN_BLIND.as_secs()
             ),
         }
-        eprintln!("asking Keymapp at {}", socket.display());
+        eprintln!("transport: {}", transport.name());
+        if transport != Transport::Direct {
+            eprintln!("asking Keymapp at {}", socket.display());
+        }
     }
 
-    let mut osd = Osd::default();
+    let mut osd = Osd { quiet: !popups, ..Osd::default() };
+    let mut plugs = PlugWatch::default();
     let mut boards: Option<BTreeMap<String, String>> = None;
     let mut layers = Layers::default();
-    let mut names: Option<Vec<String>> = None;
+    let mut names = Names::default();
     let mut keymapp: Result<Status, String> = Err("not asked yet".to_string());
+    let mut source = Source::None;
+    // Why the board's own connection is not up, once it has been tried.
+    let mut down = String::new();
+    let mut retry = Retry::new(Instant::now());
+    let mut sleep = SleepWatch::new(session::clocks());
+    let mut saying: Option<(i32, Instant)> = None;
     let mut said = String::new();
     let mut layer_said = String::new();
     let mut heard = String::new();
@@ -1078,21 +1810,39 @@ fn watch(probe: bool, files: Option<&Path>) -> ExitCode {
 
     loop {
         let now = Instant::now();
-        if now >= next_scan {
-            let Bus { boards: seen, held_back } = look(&root);
-            for (icon, message) in plug_popups(boards.as_ref(), &seen) {
-                if probe {
-                    eprintln!("  {message}");
-                } else {
-                    osd.show(icon, &message, PLUG_MS);
-                }
+
+        // The machine slept: the board may have reset, and its pairing
+        // lapsed without a word.
+        if sleep.slept(session::clocks()) {
+            next_scan = now;
+            next_ask = now;
+            retry.now(now);
+            let mut lost = false;
+            if let Source::Direct(d) = &mut source {
+                let again = d.session.pair_again(now);
+                lost = !d.send(&again);
             }
+            if lost {
+                source = Source::None;
+                down = ENDED.to_string();
+            }
+            if probe {
+                eprintln!("  the machine slept: pairing again");
+            }
+        }
+
+        let mut popups = plugs.say_gone(Some(now));
+        if now >= next_scan {
+            let bus = look(&root);
+            popups.extend(plugs.look(&bus, now));
+            let Bus { boards: seen, held_back, .. } = bus;
             if seen.is_empty() {
-                layers.see(None, now);
-                names = None;
                 keymapp = Err("no ZSA keyboard plugged in".to_string());
+                source = Source::None;
+                down.clear();
             } else if boards.as_ref().is_none_or(|b| b.is_empty()) {
                 next_ask = now;
+                retry.now(now);
             }
             boards = Some(seen);
             next_scan = now
@@ -1101,95 +1851,269 @@ fn watch(probe: bool, files: Option<&Path>) -> ExitCode {
                 } else if held_back {
                     HELD_BACK_EVERY
                 } else {
-                    waiter.rescan_every()
+                    rescan_every
                 };
             recheck = false;
         }
+        for (icon, message) in popups {
+            if probe {
+                eprintln!("  {message}");
+            } else {
+                osd.show(icon, &message, PLUG_MS);
+            }
+        }
 
         let plugged = boards.as_ref().is_some_and(|b| !b.is_empty());
-        if plugged && now >= next_ask {
-            keymapp = ask(&socket);
-            let (reading, again) = match &keymapp {
-                Ok(Status { keyboard: Some(board), .. }) => (Some(board.layer), ASK_EVERY),
-                Ok(_) => (None, ASK_IDLE),
-                Err(_) if socket.exists() => (None, ASK_IDLE),
-                Err(_) => (None, ASK_RETRY),
-            };
-            if reading.is_none() {
-                names = None;
-            }
-            if probe {
-                let line = match &keymapp {
-                    Ok(Status { keyboard: Some(b), keymapp: v }) => {
-                        format!("Keymapp {v}: {} on layer {}", b.name, b.layer)
-                    }
-                    Ok(Status { keymapp: v, .. }) => {
-                        format!("Keymapp {v}: connected to no keyboard")
-                    }
-                    Err(why) => why.clone(),
-                };
-                if line != heard {
-                    eprintln!("  {line}");
-                    heard = line;
-                }
-            }
-            if let Some(layer) = layers.see(reading, now) {
-                let note = read_note(&paths::run_dir("moonlander").join("announced"));
-                let names = names.get_or_insert_with(layer_names);
-                let message = layer_message(layer, names);
-                if said_already(&note, layer, support::now_unix()) {
-                    if probe {
-                        eprintln!("  {message}, said by moonlander.sh");
-                    }
-                } else if probe {
-                    eprintln!("  {message}");
+        // What there is to say with no keyboard: none, or one in reset mode.
+        let idle = match plugs.in_reset() {
+            Some(name) => format!("the {name} is in reset mode, ready to flash"),
+            None => "no ZSA keyboard plugged in".to_string(),
+        };
+        if plugged {
+            // Keymapp's API, where the transport has it asked: always under
+            // `keymapp`, and under `auto` kept where it answers with the
+            // board, taken back to where it starts to.
+            if transport != Transport::Direct && now >= next_ask {
+                let answer = ask(&socket);
+                let on_keymapp = matches!(source, Source::Keymapp);
+                if keymapp_keeps(transport, &answer, on_keymapp) {
+                    source = Source::Keymapp;
+                    next_ask = now + keymapp_again(&answer, &socket);
                 } else {
-                    osd.show(ICON_LAYER, &message, LAYER_MS);
+                    if on_keymapp {
+                        source = Source::None;
+                    }
+                    let up = matches!(&source, Source::Direct(d) if d.session.ready());
+                    next_ask = now + if up { RESCAN_EVERY } else { ASK_RETRY };
+                }
+                keymapp = answer;
+            }
+            // The board's own connection, where the transport has it tried.
+            if transport != Transport::Keymapp && matches!(source, Source::None) && retry.due(now) {
+                match connect(&root, now) {
+                    Ok(direct) => {
+                        source = Source::Direct(Box::new(direct));
+                        down.clear();
+                    }
+                    Err(why) => {
+                        down = why;
+                        retry.failed(now);
+                    }
                 }
             }
-            next_ask = now + again;
+            // What the board said: the handshake's answers, its layer, and
+            // nothing of a keystroke, which the link hands over as nothing.
+            let mut lost: Option<String> = None;
+            if let Source::Direct(d) = &mut source {
+                let mut events = Vec::new();
+                let read = d.link.events(&mut events);
+                for event in &events {
+                    let (reply, happened) = d.session.feed(event);
+                    if !d.send(&reply) {
+                        lost = Some(ENDED.to_string());
+                    }
+                    if happened == Happened::Ready {
+                        retry.succeeded();
+                    }
+                }
+                if d.session.tick(now) == Happened::Ready {
+                    retry.succeeded();
+                }
+                if let Some(failure) = d.session.failed() {
+                    lost = Some(failure_words(failure));
+                } else if read.is_err() {
+                    lost.get_or_insert_with(|| ENDED.to_string());
+                }
+            }
+            if let Some(why) = lost {
+                source = Source::None;
+                down = why;
+                retry.failed(now);
+            }
+        }
+
+        // The layer as the source reads it, and whether it is to be said.
+        let reading = match (&source, plugged) {
+            (_, false) => Reading::Gap,
+            (Source::Keymapp, true) => match &keymapp {
+                Ok(Status { keyboard: Some(board), .. }) => Reading::Layer(board.layer),
+                _ => Reading::Gap,
+            },
+            (Source::Direct(d), true) if d.session.ready() => {
+                d.session.layer.map_or(Reading::Unknown, |l| Reading::Layer(i32::from(l)))
+            }
+            _ => Reading::Gap,
+        };
+        let announce = match reading {
+            Reading::Gap => {
+                names.forget();
+                layers.see(None, now)
+            }
+            Reading::Unknown => {
+                names.want();
+                layers.prime();
+                None
+            }
+            Reading::Layer(layer) => {
+                names.want();
+                layers.see(Some(layer), now)
+            }
+        };
+        names.poll();
+        if let Some(layer) = announce {
+            saying = Some((layer, now + SAY_WAIT));
+        }
+        if let Some((layer, until)) = saying {
+            if !names.loading() || now >= until {
+                saying = None;
+                say(layer, names.get(), probe, &mut osd);
+            }
+        }
+
+        let view = view_of(&source, &keymapp, &down, transport);
+        if let Some(server) = &server {
+            let direct = match &source {
+                Source::Direct(d) => Some(&**d),
+                _ => None,
+            };
+            let status = status_reply(plugged, &view, direct, &idle);
+            while let Some(mut client) = server.accept() {
+                let reply = match control::read_request(&mut client) {
+                    Ok(line) => serve(&line, &mut source, &down, &status),
+                    Err(why) => control::refused(&why),
+                };
+                control::answer(&mut client, &reply);
+            }
+        }
+        let view = view_of(&source, &keymapp, &down, transport);
+        let direct = match &source {
+            Source::Direct(d) => Some(&**d),
+            _ => None,
+        };
+
+        if probe && plugged {
+            let line = heard_line(&view, direct);
+            if line != heard {
+                eprintln!("  {line}");
+                heard = line;
+            }
         }
 
         if let Some(dir) = files {
-            let line = status_line(boards.as_ref().unwrap_or(&BTreeMap::new()), &keymapp);
+            let line = status_line(boards.as_ref().unwrap_or(&BTreeMap::new()), &view, &idle);
             if line != said {
                 write_status_in(dir, &line);
                 said = line;
             }
-            let doc = layer_doc(plugged, &keymapp);
+            let doc = layer_doc(plugged, &view, &idle);
             if doc != layer_said {
                 write_layer_in(dir, &doc);
                 layer_said = doc;
             }
         }
 
-        let until = if plugged { next_scan.min(next_ask) } else { next_scan };
-        if waiter.wait(until.saturating_duration_since(Instant::now())) {
+        // Until the next thing due: a look at the bus, a question to
+        // Keymapp, a retry, the handshake's deadline, a layer settling, or a
+        // layer waiting for its names -- or a hotplug event, the board's
+        // report or a client, whichever comes first.
+        let mut until = next_scan;
+        if plugged {
+            if transport != Transport::Direct {
+                until = until.min(next_ask);
+            }
+            if transport != Transport::Keymapp && matches!(source, Source::None) {
+                until = until.min(retry.at);
+            }
+            if let Some(deadline) = direct.and_then(|d| d.session.deadline()) {
+                until = until.min(deadline);
+            }
+        }
+        if let Some(settle) = layers.settle_at() {
+            until = until.min(settle);
+        }
+        if let Some(due) = plugs.next_due() {
+            until = until.min(due);
+        }
+        if let Some((_, by)) = saying {
+            until = until.min(by).min(now + NAMES_LOOK);
+        }
+        let mut fds = Vec::new();
+        if let Some(h) = &hotplug {
+            fds.push(h.fd());
+        }
+        if let Some(d) = direct {
+            fds.push(d.link.fd());
+        }
+        if let Some(s) = &server {
+            fds.push(s.fd());
+        }
+        let ready = poll_fds(&fds, until.saturating_duration_since(Instant::now()));
+        if let (Some(h), Some(true)) = (&hotplug, ready.first()) {
+            h.drain();
             next_scan = Instant::now();
             recheck = true;
+            retry.now(Instant::now());
         }
     }
 }
 
 fn main() -> ExitCode {
+    // The client, `ask <request>`, before anything a daemon does.
+    let argv = cli::argv_lossy();
+    if argv.first().map(String::as_str) == Some("ask") {
+        return control::ask(&argv[1..]);
+    }
     // `--probe` from anywhere in argv and nothing else looked at, for the
     // reason jayos-lock-osd gives at its own `has("probe")`: a daemon that
     // refused to start over a mistyped flag in a login script would leave the
     // popups off for the session. jayos-core's cli.rs table in jayos named both.
-    let probe = cli::Args::from_env().has("probe");
+    // `--transport=` and `--oryx` are read the same way.
+    let args = cli::Args::from_env();
+    let variable = std::env::var("JAYOS_MOONLANDER_TRANSPORT").ok();
+    let (transport, note) = Transport::chosen(args.value("transport"), variable.as_deref());
+    if let Some(note) = note {
+        eprintln!("jayos-moonlander-osd: {note}");
+    }
+    let _ = ORYX.set(args.has("oryx"));
+    let popups = shows_popups(
+        args.has("no-popups"),
+        std::env::var("JAYOS_MOONLANDER_POPUPS").ok().as_deref(),
+    );
+    let probe = args.has("probe");
     if probe {
-        return watch(true, None);
+        return watch(true, None, transport, None, popups);
     }
     let dir = run_dir();
     claim(&dir, |d| write_status_in(d, LOOKING_STATUS), write_pid_in);
     if !dir.join("pid").exists() {
         return emit::failure(format!("could not write {}", dir.join("pid").display()));
     }
-    watch(false, Some(&dir))
+    // No socket is no reason to stop: the popups go on, and the verbs go
+    // through kontroll as they did before 1.1.0.
+    let server = match control::Server::bind(&control::socket_dir()) {
+        Ok(server) => Some(server),
+        Err(e) => {
+            eprintln!("jayos-moonlander-osd: no socket for the board's commands: {e}");
+            None
+        }
+    };
+    watch(false, Some(&dir), transport, server, popups)
+}
+
+/// Whether popups are shown: not under `--no-popups`, nor where
+/// JAYOS_MOONLANDER_POPUPS says 0, off, no or false.
+fn shows_popups(no_popups: bool, variable: Option<&str>) -> bool {
+    let off = variable.is_some_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "no" | "false")
+    });
+    !(no_popups || off)
 }
 
 #[cfg(test)]
 mod tests {
+    /// What the files say with no keyboard plugged in.
+    const IDLE: &str = "no ZSA keyboard plugged in";
+
     use super::*;
     use std::fs;
     use std::thread;
@@ -1289,11 +2213,12 @@ mod tests {
             vec![("1-6".to_string(), "Voyager".to_string())]
         );
         // Allowed, it is a board plugged in then, and is announced so.
-        let before = look(&root).boards;
+        let mut plugs = PlugWatch::default();
+        let t = Instant::now();
+        plugs.look(&look(&root), t);
         fs::write(root.join("sys/bus/usb/devices/1-4/authorized"), "1\n").unwrap();
-        let after = look(&root).boards;
         assert_eq!(
-            plug_popups(Some(&before), &after),
+            plugs.look(&look(&root), t),
             vec![(ICON_PLUGGED, "Moonlander Mark I connected".to_string())]
         );
     }
@@ -1324,22 +2249,22 @@ mod tests {
         let board = Board { name: "Moonlander MK1".into(), firmware: "x".into(), layer: 2 };
         let status = Ok(Status { keymapp: "2.0".into(), keyboard: Some(board) });
         assert_eq!(
-            layer_of(&layer_doc(true, &status)),
+            layer_of(&layer_doc(true, &View::Keymapp(status.clone()), IDLE)),
             (Value::Bool(true), serde_json::json!(2), serde_json::json!(""))
         );
         // One line, since the panel reads it whole.
-        assert!(!layer_doc(true, &status).contains('\n'));
+        assert!(!layer_doc(true, &View::Keymapp(status.clone()), IDLE).contains('\n'));
     }
 
     #[test]
     fn with_no_layer_the_layer_file_says_why() {
         let none = Ok(Status { keymapp: "2.0".into(), keyboard: None });
-        let (plugged, layer, why) = layer_of(&layer_doc(true, &none));
+        let (plugged, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(none.clone()), IDLE));
         assert_eq!((plugged, layer), (Value::Bool(true), Value::Null));
         assert_eq!(why, "Keymapp is connected to no keyboard");
 
         let refused: Result<Status, String> = Err("Keymapp's API does not answer at /x".into());
-        let (_, layer, why) = layer_of(&layer_doc(true, &refused));
+        let (_, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(refused.clone()), IDLE));
         assert_eq!(
             (layer, why),
             (Value::Null, serde_json::json!("Keymapp's API does not answer at /x"))
@@ -1347,7 +2272,7 @@ mod tests {
 
         let board = Board { name: "M".into(), firmware: "x".into(), layer: -1 };
         let negative = Ok(Status { keymapp: "2.0".into(), keyboard: Some(board) });
-        let (_, layer, why) = layer_of(&layer_doc(true, &negative));
+        let (_, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(negative.clone()), IDLE));
         assert_eq!((layer, why), (Value::Null, serde_json::json!("Keymapp reports no layer")));
     }
 
@@ -1356,7 +2281,7 @@ mod tests {
         let board = Board { name: "M".into(), firmware: "x".into(), layer: 3 };
         let stale = Ok(Status { keymapp: "2.0".into(), keyboard: Some(board) });
         assert_eq!(
-            layer_of(&layer_doc(false, &stale)),
+            layer_of(&layer_doc(false, &View::Keymapp(stale.clone()), IDLE)),
             (Value::Bool(false), Value::Null, serde_json::json!("no ZSA keyboard plugged in"))
         );
     }
@@ -1373,7 +2298,7 @@ mod tests {
         let boards = look(&root).boards;
         let name = &boards["1-4"];
         assert_eq!(name, "Moonlander running: Voyager plugged in again");
-        let status = status_line(&boards, &Err("x".to_string()));
+        let status = status_line(&boards, &View::Keymapp(Err("x".to_string())), IDLE);
         assert_eq!(status.lines().count(), 1, "{status:?}");
     }
 
@@ -1392,33 +2317,177 @@ mod tests {
         entries.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
+    /// A look at a bus of `boards`, each `(port, name, pid)`, and devices in
+    /// reset mode, each `(port, model)`.
+    fn bus_of(boards: &[(&str, &str, u16)], resetting: &[(&str, Option<Model>)]) -> Bus {
+        Bus {
+            boards: boards.iter().map(|(p, n, _)| (p.to_string(), n.to_string())).collect(),
+            pids: boards.iter().map(|(p, _, pid)| (p.to_string(), *pid)).collect(),
+            resetting: resetting.iter().map(|(p, m)| (p.to_string(), *m)).collect(),
+            held_back: false,
+        }
+    }
+
+    fn say(icon: &'static str, message: &str) -> (&'static str, String) {
+        (icon, message.to_string())
+    }
+
+    const MOON: (&str, &str, u16) = ("1-4", "Moonlander Mark I", 0x1969);
+
     #[test]
     fn the_first_look_announces_nothing() {
-        assert!(plug_popups(None, &map(&[("1-4", "Moonlander Mark I")])).is_empty());
+        let mut plugs = PlugWatch::default();
+        assert!(plugs.look(&bus_of(&[MOON], &[]), Instant::now()).is_empty());
     }
 
     #[test]
-    fn a_keyboard_plugged_in_and_unplugged_says_so() {
-        let none = map(&[]);
-        let one = map(&[("1-4", "Moonlander Mark I")]);
+    fn a_keyboard_plugged_in_and_unplugged_says_so_the_unplug_a_moment_later() {
+        let t = Instant::now();
+        let mut plugs = PlugWatch::default();
+        plugs.look(&bus_of(&[], &[]), t);
         assert_eq!(
-            plug_popups(Some(&none), &one),
-            vec![(ICON_PLUGGED, "Moonlander Mark I connected".to_string())]
+            plugs.look(&bus_of(&[MOON], &[]), t),
+            vec![say(ICON_PLUGGED, "Moonlander Mark I connected")]
         );
+        assert!(plugs.look(&bus_of(&[MOON], &[]), t).is_empty());
+        assert!(
+            plugs.look(&bus_of(&[], &[]), t).is_empty(),
+            "held back, in case a bootloader comes"
+        );
+        assert_eq!(plugs.next_due(), Some(t + RESET_WAIT));
+        assert!(plugs.say_gone(Some(t + RESET_WAIT / 2)).is_empty());
         assert_eq!(
-            plug_popups(Some(&one), &none),
-            vec![(ICON_UNPLUGGED, "Moonlander Mark I disconnected".to_string())]
+            plugs.say_gone(Some(t + RESET_WAIT)),
+            vec![say(ICON_UNPLUGGED, "Moonlander Mark I disconnected")]
         );
-        assert!(plug_popups(Some(&one), &one).is_empty());
+        assert_eq!(plugs.next_due(), None);
     }
 
     #[test]
     fn a_keyboard_moved_to_another_port_ends_on_connected() {
-        let before = map(&[("1-4", "Moonlander Mark I")]);
-        let after = map(&[("3-2", "Moonlander Mark I")]);
-        let popups = plug_popups(Some(&before), &after);
-        assert_eq!(popups.len(), 2);
-        assert_eq!(popups.last().unwrap().0, ICON_PLUGGED);
+        let t = Instant::now();
+        let mut plugs = PlugWatch::default();
+        plugs.look(&bus_of(&[MOON], &[]), t);
+        let popups = plugs.look(&bus_of(&[("3-2", "Moonlander Mark I", 0x1969)], &[]), t);
+        assert_eq!(
+            popups,
+            vec![
+                say(ICON_UNPLUGGED, "Moonlander Mark I disconnected"),
+                say(ICON_PLUGGED, "Moonlander Mark I connected")
+            ]
+        );
+        assert!(plugs.say_gone(Some(t + RESET_WAIT)).is_empty(), "and not said twice");
+    }
+
+    #[test]
+    fn a_reset_into_zsas_bootloader_and_back_is_ready_to_flash_and_flashed() {
+        let t = Instant::now();
+        let mut plugs = PlugWatch::default();
+        plugs.look(&bus_of(&[MOON], &[]), t);
+        // The board leaves, and its bootloader comes a moment later.
+        assert!(plugs.look(&bus_of(&[], &[]), t).is_empty());
+        let boot = bus_of(&[], &[("1-4", Some(Model::Moonlander))]);
+        assert_eq!(
+            plugs.look(&boot, t + RESET_WAIT / 2),
+            vec![say(ICON_FLASH, "Moonlander ready to flash")]
+        );
+        assert_eq!(plugs.in_reset(), Some("Moonlander"));
+        assert!(
+            plugs.say_gone(Some(t + RESET_WAIT * 4)).is_empty(),
+            "the board's leaving was the reset"
+        );
+        // Flashed: the bootloader goes, and the board comes back.
+        assert!(plugs.look(&bus_of(&[], &[]), t + RESET_WAIT * 5).is_empty());
+        assert_eq!(plugs.in_reset(), None);
+        assert_eq!(
+            plugs.look(&bus_of(&[MOON], &[]), t + RESET_WAIT * 6),
+            vec![say(ICON_PLUGGED, "Moonlander flashed")]
+        );
+        // And a later replug is a replug.
+        plugs.look(&bus_of(&[], &[]), t + RESET_WAIT * 7);
+        plugs.say_gone(None);
+        assert_eq!(
+            plugs.look(&bus_of(&[MOON], &[]), t + RESET_WAIT * 8),
+            vec![say(ICON_PLUGGED, "Moonlander Mark I connected")]
+        );
+    }
+
+    #[test]
+    fn a_board_and_its_bootloader_swapped_within_one_look_say_only_ready_to_flash() {
+        let t = Instant::now();
+        let mut plugs = PlugWatch::default();
+        plugs.look(&bus_of(&[MOON], &[]), t);
+        let boot = bus_of(&[], &[("1-4", Some(Model::Moonlander))]);
+        assert_eq!(plugs.look(&boot, t), vec![say(ICON_FLASH, "Moonlander ready to flash")]);
+        assert!(plugs.say_gone(None).is_empty());
+    }
+
+    #[test]
+    fn stm32_dfu_is_a_moonlander_only_where_one_has_just_left() {
+        let t = Instant::now();
+        let mut plugs = PlugWatch::default();
+        plugs.look(&bus_of(&[MOON], &[]), t);
+        plugs.look(&bus_of(&[], &[]), t);
+        let dfu = bus_of(&[], &[("2-1", None)]);
+        assert_eq!(plugs.look(&dfu, t), vec![say(ICON_FLASH, "Moonlander ready to flash")]);
+        plugs.look(&bus_of(&[], &[]), t);
+        assert_eq!(
+            plugs.look(&bus_of(&[MOON], &[]), t),
+            vec![say(ICON_PLUGGED, "Moonlander flashed")]
+        );
+        // An STM32 DFU with no keyboard gone before it is somebody else's.
+        let mut other = PlugWatch::default();
+        other.look(&bus_of(&[], &[]), t);
+        assert!(other.look(&bus_of(&[], &[("2-1", None)]), t).is_empty());
+        assert_eq!(other.in_reset(), None);
+    }
+
+    #[test]
+    fn a_bootloader_plugged_in_with_its_key_held_is_ready_to_flash() {
+        let t = Instant::now();
+        let mut plugs = PlugWatch::default();
+        plugs.look(&bus_of(&[], &[]), t);
+        let boot = bus_of(&[], &[("1-4", Some(Model::Moonlander))]);
+        assert_eq!(plugs.look(&boot, t), vec![say(ICON_FLASH, "Moonlander ready to flash")]);
+        // Its board, long after the bootloader went, is plugged in.
+        plugs.look(&bus_of(&[], &[]), t);
+        assert_eq!(
+            plugs.look(&bus_of(&[MOON], &[]), t + FLASHED_WITHIN * 2),
+            vec![say(ICON_PLUGGED, "Moonlander Mark I connected")]
+        );
+    }
+
+    #[test]
+    fn the_bus_tells_bootloaders_from_keyboards() {
+        let root = tmpdir("bus-bootloaders");
+        device(&root, "1-4", "3297", Some("Moonlander Mark I"));
+        fs::write(root.join("sys/bus/usb/devices/1-4/idProduct"), "1969\n").unwrap();
+        device(&root, "1-5", "3297", Some("Moonlander Bootloader"));
+        fs::write(root.join("sys/bus/usb/devices/1-5/idProduct"), "2003\n").unwrap();
+        device(&root, "2-1", "0483", Some("STM32  BOOTLOADER"));
+        fs::write(root.join("sys/bus/usb/devices/2-1/idProduct"), "df11\n").unwrap();
+        device(&root, "2-2", "0483", Some("Another STM32 device"));
+        fs::write(root.join("sys/bus/usb/devices/2-2/idProduct"), "5740\n").unwrap();
+        let bus = look(&root);
+        assert_eq!(bus.boards.keys().collect::<Vec<_>>(), ["1-4"]);
+        assert_eq!(bus.pids.get("1-4"), Some(&0x1969));
+        assert_eq!(
+            bus.resetting.into_iter().collect::<Vec<_>>(),
+            vec![("1-5".to_string(), Some(Model::Moonlander)), ("2-1".to_string(), None)]
+        );
+    }
+
+    #[test]
+    fn a_keyboard_in_reset_mode_is_said_where_none_is_plugged_in() {
+        let reset = "the Moonlander is in reset mode, ready to flash";
+        assert_eq!(
+            status_line(&BTreeMap::new(), &View::Direct(DirectState::Pairing), reset),
+            format!("running: {reset}")
+        );
+        assert_eq!(
+            layer_of(&layer_doc(false, &View::Direct(DirectState::Pairing), reset)),
+            (Value::Bool(false), Value::Null, serde_json::json!(reset))
+        );
     }
 
     #[test]
@@ -1427,21 +2496,32 @@ mod tests {
         let dir = root.join("dev/bus/usb");
         fs::create_dir_all(dir.join("001")).unwrap();
         let hotplug = Hotplug::new(&dir).expect("inotify on a temporary directory");
-        assert!(!hotplug.wait(Duration::from_millis(50)), "nothing happened yet");
+        // The loop's wait: poll, and drain what woke it.
+        let wait = |timeout: Duration| {
+            let woke = poll_fds(&[hotplug.fd()], timeout) == vec![true];
+            if woke {
+                hotplug.drain();
+            }
+            woke
+        };
+        assert!(!wait(Duration::from_millis(50)), "nothing happened yet");
         fs::write(dir.join("001/005"), b"").unwrap();
-        assert!(hotplug.wait(Duration::from_secs(2)), "a node made in a bus directory");
-        assert!(!hotplug.wait(Duration::from_millis(50)), "and the wait was drained");
+        assert!(wait(Duration::from_secs(2)), "a node made in a bus directory");
+        assert!(!wait(Duration::from_millis(50)), "and the wait was drained");
         fs::create_dir_all(dir.join("002")).unwrap();
-        assert!(hotplug.wait(Duration::from_secs(2)), "a new bus");
+        assert!(wait(Duration::from_secs(2)), "a new bus");
         fs::write(dir.join("002/003"), b"").unwrap();
-        assert!(hotplug.wait(Duration::from_secs(2)), "and a node on the bus that appeared later");
+        assert!(wait(Duration::from_secs(2)), "and a node on the bus that appeared later");
         fs::remove_file(dir.join("001/005")).unwrap();
-        assert!(hotplug.wait(Duration::from_secs(2)), "a node removed");
+        assert!(wait(Duration::from_secs(2)), "a node removed");
     }
 
     #[test]
-    fn no_bus_directory_is_a_blind_waiter() {
-        assert!(matches!(Waiter::new(&tmpdir("blind")), Waiter::Blind));
+    fn no_bus_directory_is_no_hotplug_and_the_wait_is_a_sleep() {
+        assert!(Hotplug::new(&tmpdir("blind").join("dev/bus/usb")).is_none());
+        let started = Instant::now();
+        assert!(poll_fds(&[], Duration::from_millis(50)).is_empty());
+        assert!(started.elapsed() >= Duration::from_millis(40));
     }
 
     // ── where Keymapp is ────────────────────────────────────────────────────
@@ -1911,17 +2991,28 @@ mod tests {
     fn the_status_says_why_there_are_no_layer_popups() {
         let none = BTreeMap::new();
         let one = map(&[("1-4", "Moonlander Mark I")]);
-        assert_eq!(status_line(&none, &Err("x".into())), "running: no ZSA keyboard plugged in");
-        let with = Ok(Status { keymapp: "1".into(), keyboard: Some(Board::default()) });
-        assert!(status_line(&one, &with).ends_with("layers from Keymapp"));
-        let without = Ok(Status { keymapp: "1".into(), keyboard: None });
-        assert!(status_line(&one, &without).contains("connected to no keyboard"));
-        assert!(
-            status_line(&one, &Err("Keymapp's API does not answer at /s".into())).contains("/s")
+        assert_eq!(
+            status_line(&none, &View::Keymapp(Err("x".into())), IDLE),
+            "running: no ZSA keyboard plugged in"
         );
-        for line in
-            [status_line(&none, &with), status_line(&one, &with), status_line(&one, &without)]
-        {
+        let with = Ok(Status { keymapp: "1".into(), keyboard: Some(Board::default()) });
+        assert!(
+            status_line(&one, &View::Keymapp(with.clone()), IDLE).ends_with("layers from Keymapp")
+        );
+        let without = Ok(Status { keymapp: "1".into(), keyboard: None });
+        assert!(status_line(&one, &View::Keymapp(without.clone()), IDLE)
+            .contains("connected to no keyboard"));
+        assert!(status_line(
+            &one,
+            &View::Keymapp(Err("Keymapp's API does not answer at /s".into())),
+            IDLE
+        )
+        .contains("/s"));
+        for line in [
+            status_line(&none, &View::Keymapp(with.clone()), IDLE),
+            status_line(&one, &View::Keymapp(with.clone()), IDLE),
+            status_line(&one, &View::Keymapp(without.clone()), IDLE),
+        ] {
             assert!(line.starts_with("running: "), "{line}");
         }
     }
@@ -1948,5 +3039,246 @@ mod tests {
             fs::read_to_string(dir.join("pid")).unwrap(),
             format!("{}\n", std::process::id())
         );
+    }
+
+    // ── the transport, and the board's own connection ───────────────────────
+
+    #[test]
+    fn the_transport_is_the_flags_then_the_variables_and_auto_otherwise() {
+        assert_eq!(Transport::chosen(None, None), (Transport::Auto, None));
+        assert_eq!(Transport::chosen(None, Some("direct")), (Transport::Direct, None));
+        assert_eq!(Transport::chosen(Some("keymapp"), Some("direct")), (Transport::Keymapp, None));
+        assert_eq!(Transport::chosen(Some(" direct "), None), (Transport::Direct, None));
+        assert_eq!(Transport::chosen(Some(""), Some("auto")), (Transport::Auto, None));
+        let (transport, note) = Transport::chosen(None, Some("usb"));
+        assert_eq!(transport, Transport::Auto, "a typo starts the daemon, as auto");
+        assert!(note.unwrap().contains("\"usb\""));
+    }
+
+    #[test]
+    fn a_failed_connection_waits_longer_each_time_up_to_a_minute() {
+        let s = Duration::from_secs;
+        let waits: Vec<Duration> = (0..9).map(backoff).collect();
+        assert_eq!(waits, vec![s(2), s(4), s(8), s(16), s(32), s(60), s(60), s(60), s(60)]);
+        let t = Instant::now();
+        let mut retry = Retry::new(t);
+        assert!(retry.due(t));
+        retry.failed(t);
+        retry.failed(t + s(2));
+        assert!(!retry.due(t + s(5)), "four seconds after the second failure");
+        assert!(retry.due(t + s(6)));
+        retry.now(t + s(3));
+        assert!(retry.due(t + s(3)), "a hotplug asks again at once");
+        assert_eq!(retry.step, 2, "and keeps the backoff");
+        retry.succeeded();
+        retry.failed(t);
+        assert!(retry.due(t + s(2)), "a success starts the backoff over");
+    }
+
+    #[test]
+    fn a_source_with_no_layer_yet_says_its_first_as_a_change() {
+        let t = Instant::now();
+        let mut layers = Layers::default();
+        layers.prime();
+        assert_eq!(layers.see(Some(2), t), None, "pending, not adopted");
+        assert_eq!(layers.settle_at(), Some(t + SETTLE));
+        assert_eq!(layers.see(Some(2), t + SETTLE), Some(2), "and said once it stays");
+        assert_eq!(layers.settle_at(), None);
+        // A gap unprimes it: the next first reading is adopted again.
+        layers.see(None, t + SETTLE * 2);
+        assert_eq!(layers.see(Some(1), t + SETTLE * 3), None);
+        assert_eq!(layers.current, Some(1));
+        // A layer already known is not primed over.
+        layers.prime();
+        assert!(!layers.primed);
+    }
+
+    #[test]
+    fn the_layer_file_says_what_the_boards_own_connection_knows() {
+        let ready = View::Direct(DirectState::Ready(Some(3)));
+        assert_eq!(
+            layer_of(&layer_doc(true, &ready, IDLE)),
+            (Value::Bool(true), serde_json::json!(3), serde_json::json!(""))
+        );
+        let unknown = View::Direct(DirectState::Ready(None));
+        assert_eq!(layer_of(&layer_doc(true, &unknown, IDLE)).2, NO_LAYER_YET);
+        assert_eq!(
+            layer_of(&layer_doc(true, &View::Direct(DirectState::Pairing), IDLE)).2,
+            PAIRING
+        );
+        let down = View::Direct(DirectState::Down(KEYMAPP_HAS_IT.to_string()));
+        assert_eq!(
+            layer_of(&layer_doc(true, &down, IDLE)),
+            (Value::Bool(true), Value::Null, serde_json::json!(KEYMAPP_HAS_IT))
+        );
+        assert_eq!(
+            layer_of(&layer_doc(false, &ready, IDLE)).1,
+            Value::Null,
+            "unplugged, whatever it last said"
+        );
+    }
+
+    #[test]
+    fn the_status_line_says_where_the_layer_comes_from() {
+        let one = map(&[("1-4", "Moonlander Mark I")]);
+        assert_eq!(
+            status_line(&one, &View::Direct(DirectState::Ready(Some(0))), IDLE),
+            "running: Moonlander Mark I plugged in; layers from the board's own connection"
+        );
+        assert!(status_line(&one, &View::Direct(DirectState::Ready(None)), IDLE)
+            .ends_with("when it next changes"));
+        assert_eq!(
+            status_line(&one, &View::Direct(DirectState::Down(KEYMAPP_HAS_IT.to_string())), IDLE),
+            "running: Moonlander Mark I plugged in; no layer popups: Keymapp has the board"
+        );
+        assert!(status_line(&one, &View::Direct(DirectState::Pairing), IDLE)
+            .ends_with("pairing with the board"));
+    }
+
+    #[test]
+    fn the_view_is_the_sources_and_a_failed_connection_says_why() {
+        let none: Result<Status, String> = Err("Keymapp's API does not answer at /s".into());
+        assert_eq!(
+            view_of(&Source::Keymapp, &none, "", Transport::Auto),
+            View::Keymapp(none.clone())
+        );
+        assert_eq!(view_of(&Source::None, &none, "", Transport::Auto), View::Keymapp(none.clone()));
+        assert_eq!(
+            view_of(&Source::None, &none, KEYMAPP_HAS_IT, Transport::Auto),
+            View::Direct(DirectState::Down(KEYMAPP_HAS_IT.to_string()))
+        );
+        assert_eq!(
+            view_of(&Source::None, &none, KEYMAPP_HAS_IT, Transport::Keymapp),
+            View::Keymapp(none)
+        );
+    }
+
+    #[test]
+    fn the_sockets_status_is_one_line_with_every_key() {
+        let reply: Value = serde_json::from_str(&status_reply(
+            false,
+            &View::Direct(DirectState::Pairing),
+            None,
+            IDLE,
+        ))
+        .unwrap();
+        assert_eq!(
+            (reply["ok"].clone(), reply["state"].clone(), reply["transport"].clone()),
+            (Value::Bool(true), serde_json::json!("idle"), Value::Null)
+        );
+        let board =
+            Board { name: "Moonlander MK1".into(), firmware: "xbJpL/q8Rm2a".into(), layer: 2 };
+        let keymapp = View::Keymapp(Ok(Status { keymapp: "2.0".into(), keyboard: Some(board) }));
+        let line = status_reply(true, &keymapp, None, IDLE);
+        assert!(!line.contains('\n'));
+        assert!(line.starts_with(r#"{"ok":true,"transport":"keymapp","state":"ready","#), "{line}");
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["transport"], "keymapp");
+        assert_eq!(
+            (reply["state"].clone(), reply["layer"].clone(), reply["firmware"].clone()),
+            (serde_json::json!("ready"), serde_json::json!(2), serde_json::json!("xbJpL/q8Rm2a"))
+        );
+        for key in ["ok", "transport", "state", "board", "firmware", "protocol", "layer", "why"] {
+            assert!(reply.get(key).is_some(), "{key}");
+        }
+        let down: Value = serde_json::from_str(&status_reply(
+            true,
+            &View::Direct(DirectState::Down("x".into())),
+            None,
+            IDLE,
+        ))
+        .unwrap();
+        assert_eq!(
+            (down["transport"].clone(), down["state"].clone(), down["why"].clone()),
+            (serde_json::json!("direct"), serde_json::json!("down"), serde_json::json!("x"))
+        );
+    }
+
+    #[test]
+    fn a_command_with_no_connection_of_the_daemons_goes_elsewhere() {
+        let mut source = Source::Keymapp;
+        let reply: Value = serde_json::from_str(&serve("layer 2", &mut source, "", "{}")).unwrap();
+        assert_eq!(reply["fallback"], true);
+        assert!(reply["error"].as_str().unwrap().contains("Keymapp's API"));
+        let mut source = Source::None;
+        let reply: Value =
+            serde_json::from_str(&serve("color #112233", &mut source, KEYMAPP_HAS_IT, "{}"))
+                .unwrap();
+        assert_eq!(
+            (reply["fallback"].clone(), reply["error"].clone()),
+            (Value::Bool(true), serde_json::json!(KEYMAPP_HAS_IT))
+        );
+        let reply: Value = serde_json::from_str(&serve("pair", &mut source, "", "{}")).unwrap();
+        assert_eq!(reply["fallback"], true);
+        // A request that is no request is refused, not sent elsewhere.
+        let reply: Value = serde_json::from_str(&serve("layer x", &mut source, "", "{}")).unwrap();
+        assert_eq!(
+            (reply["ok"].clone(), reply.get("fallback").is_none()),
+            (Value::Bool(false), true)
+        );
+        assert_eq!(serve("status", &mut source, "", r#"{"ok":true}"#), r#"{"ok":true}"#);
+    }
+
+    #[test]
+    fn keymapp_is_asked_as_often_as_its_last_answer_wants() {
+        let dir = tmpdir("again");
+        let socket = dir.join("keymapp.sock");
+        let with = Ok(Status { keymapp: "2".into(), keyboard: Some(Board::default()) });
+        assert_eq!(keymapp_again(&with, &socket), ASK_EVERY);
+        assert_eq!(keymapp_again(&Ok(Status::default()), &socket), ASK_IDLE);
+        assert_eq!(keymapp_again(&Err("x".into()), &socket), ASK_RETRY, "no socket");
+        fs::write(&socket, b"").unwrap();
+        assert_eq!(
+            keymapp_again(&Err("x".into()), &socket),
+            ASK_IDLE,
+            "a socket that answered badly"
+        );
+    }
+
+    #[test]
+    fn auto_takes_keymapp_where_it_answers_with_the_board_and_leaves_it_where_it_stops() {
+        let with = Ok(Status { keymapp: "2".into(), keyboard: Some(Board::default()) });
+        let without: Result<Status, String> = Ok(Status::default());
+        let silent: Result<Status, String> = Err("Keymapp's API does not answer at /s".into());
+        // From the board's own connection, or from nothing.
+        assert!(
+            keymapp_keeps(Transport::Auto, &with, false),
+            "back to Keymapp where it has the board"
+        );
+        assert!(!keymapp_keeps(Transport::Auto, &without, false), "not to a Keymapp with no board");
+        assert!(!keymapp_keeps(Transport::Auto, &silent, false));
+        // Once on Keymapp: kept while it answers, left once it does not.
+        assert!(keymapp_keeps(Transport::Auto, &without, true));
+        assert!(!keymapp_keeps(Transport::Auto, &silent, true));
+        // `keymapp` keeps it whatever it says, as the daemon before 1.1.0 did.
+        assert!(keymapp_keeps(Transport::Keymapp, &silent, false));
+    }
+
+    #[test]
+    fn a_node_that_will_not_open_says_why() {
+        let os = io::Error::from_raw_os_error;
+        assert_eq!(open_failure(&os(libc::EACCES), || true), "no udev rule opens the board to you");
+        assert_eq!(open_failure(&os(libc::EPERM), || false), "no udev rule opens the board to you");
+        assert_eq!(open_failure(&os(libc::EBUSY), || true), KEYMAPP_HAS_IT);
+        assert_eq!(open_failure(&os(libc::EBUSY), || false), "another program has the board");
+        assert_eq!(
+            open_failure(&os(libc::ENOENT), || false),
+            "the board's raw HID node is not there"
+        );
+        assert!(open_failure(&os(libc::EIO), || true).starts_with("could not open the board: "));
+    }
+
+    #[test]
+    fn popups_are_shown_unless_the_flag_or_the_variable_says_not() {
+        assert!(shows_popups(false, None));
+        assert!(!shows_popups(true, None));
+        for off in ["0", "off", "No", " false "] {
+            assert!(!shows_popups(false, Some(off)), "{off}");
+        }
+        assert!(shows_popups(false, Some("1")));
+        assert!(shows_popups(false, Some("")), "an empty variable is no word");
+        let mut quiet = Osd { quiet: true, ..Osd::default() };
+        quiet.show(ICON_LAYER, "Symbols layer", LAYER_MS);
+        assert!(quiet.children.is_empty(), "nothing run");
     }
 }

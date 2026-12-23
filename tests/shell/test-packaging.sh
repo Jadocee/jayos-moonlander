@@ -147,7 +147,7 @@ else
     # nothing runs it, since the cargo links nothing.
     printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/ld.mold"
     chmod +x "$WORK/bin/cargo" "$WORK/bin/ld.mold"
-    for s in test-cli.sh test-layers.sh test-osd.sh; do
+    for s in test-cli.sh test-layers.sh test-osd.sh test-direct.sh; do
         printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" %q "$JAYOS_MOONLANDER_BIN_DIR" >> %q\nexit "$(cat %q 2>/dev/null || echo 0)"\n' \
             "$s" "$WORK/suite.bin" "$WORK/suite.status" > "$TREE/tests/shell/$s"
     done
@@ -166,7 +166,7 @@ else
     check "binaries that link libc alone, tests and suites passing: exit 0" 0 "$ST"
     check "the tests ran frozen, in the dev profile" "test --frozen" "$(cat "$WORK/cargo.calls")"
     check "and each suite was handed the build just made" \
-        "test-cli.sh $TREE/target/release|test-layers.sh $TREE/target/release|test-osd.sh $TREE/target/release" \
+        "test-cli.sh $TREE/target/release|test-layers.sh $TREE/target/release|test-osd.sh $TREE/target/release|test-direct.sh $TREE/target/release" \
         "$(paste -sd'|' "$WORK/suite.bin")"
 
     # The first program here that links something outside glibc and

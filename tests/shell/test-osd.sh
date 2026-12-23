@@ -18,6 +18,12 @@
 # USB tree under QS_USB_ROOT, a fake Keymapp speaking HTTP/2 and gRPC on a
 # Unix socket, and an osd.sh that writes down what it is asked to show.
 #
+# KEYMAPP'S API, BY NAME. Every daemon here runs with
+# JAYOS_MOONLANDER_TRANSPORT=keymapp, the daemon before 1.1.0: under the
+# default, auto, a Keymapp that stops answering hands the layer to the
+# board's own connection, which this fake bus has none of.
+# tests/shell/test-direct.sh runs that connection, and auto between the two.
+#
 # JAYOS_MOONLANDER_BIN_DIR is where the build is, target/release unless set
 # (tools/check.sh points it at target/debug).
 
@@ -69,7 +75,12 @@ step "jayos-moonlander-osd says what is plugged in, and which layer stays"
 ROOT="$WORK/usb"
 DEV="$ROOT/sys/bus/usb/devices"
 mkdir -p "$ROOT/dev/bus/usb/001" "$DEV"
-plug()   { mkdir -p "$DEV/1-4"; echo 3297 > "$DEV/1-4/idVendor"; echo "Moonlander Mark I" > "$DEV/1-4/product"; : > "$ROOT/dev/bus/usb/001/005"; }
+plug()   { mkdir -p "$DEV/1-4"; echo 3297 > "$DEV/1-4/idVendor"; echo 1969 > "$DEV/1-4/idProduct"; echo "Moonlander Mark I" > "$DEV/1-4/product"; : > "$ROOT/dev/bus/usb/001/005"; }
+# A bootloader in the board's place: ZSA's own for the Moonlander, 3297:2003,
+# or the STM32 DFU, 0483:df11, either at a port of its own, as a device
+# restarted into one enumerates.
+boot()   { mkdir -p "$DEV/1-9"; echo "$1" > "$DEV/1-9/idVendor"; echo "$2" > "$DEV/1-9/idProduct"; echo Bootloader > "$DEV/1-9/product"; : > "$ROOT/dev/bus/usb/001/009"; }
+unboot() { rm -rf "$DEV/1-9"; rm -f "$ROOT/dev/bus/usb/001/009"; }
 unplug() { rm -rf "$DEV/1-4"; rm -f "$ROOT/dev/bus/usb/001/005"; }
 # Another vendor's device, which is never a popup.
 mkdir -p "$DEV/1-5"; echo 046d > "$DEV/1-5/idVendor"; echo "USB Receiver" > "$DEV/1-5/product"
@@ -190,7 +201,7 @@ real() {
     local pid
     case "$1" in
         start)
-            env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" QS_PKG_BIN_DIR="$RBIN" \
+            env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" JAYOS_MOONLANDER_TRANSPORT=keymapp QS_PKG_BIN_DIR="$RBIN" \
                 QS_SCRIPTS_DIR="$SCR" QS_USB_ROOT="$ROOT" KEYMAPP_SOCKET="$SOCK" "${DAEMON_ENV[@]}" \
                 "$RBIN/jayos-moonlander-osd" >/dev/null 2>&1 </dev/null &
             KIDS+=("$!")
@@ -344,6 +355,46 @@ wait_for 3 status_has "Keymapp is connected to no keyboard" && pass "Keymapp wit
     || bad "Keymapp with no keyboard: said as that (status: $(cat "$RUN/status" 2>/dev/null))"
 layer_says "and in the layer file" '{"layer":null,"plugged":true,"why":"Keymapp is connected to no keyboard"}'
 
+# Reset mode: the board restarted into its bootloader to be flashed, and
+# back. Not a keyboard going and another coming (src/oryx.rs has the ids).
+: > "$POPUPS"
+unplug; sleep 0.3; boot 3297 2003
+if wait_for 3 popup_is "moonlander-flash|Moonlander ready to flash|||2000"; then
+    pass "the board restarted into ZSA's bootloader: ready to flash"
+else
+    bad "the board restarted into ZSA's bootloader: ready to flash"; sed 's/^/         | /' "$POPUPS"
+fi
+wait_for 2 status_is "running: the Moonlander is in reset mode, ready to flash" \
+    && pass "and the status says so" || bad "and the status says so (status: $(cat "$RUN/status" 2>/dev/null))"
+layer_says "and the layer file: not plugged in, and why" \
+    '{"layer":null,"plugged":false,"why":"the Moonlander is in reset mode, ready to flash"}'
+sleep 2
+check "and its leaving was never said as a disconnect" "moonlander-flash|Moonlander ready to flash|||2000" "$(cat "$POPUPS")"
+: > "$POPUPS"
+unboot; sleep 0.3; plug
+if wait_for 3 popup_is "moonlander|Moonlander flashed|||2000"; then
+    pass "the bootloader gone and the board back: flashed"
+else
+    bad "the bootloader gone and the board back: flashed"; sed 's/^/         | /' "$POPUPS"
+fi
+sleep 2
+check "and not said as connected, nor the bootloader as gone" "moonlander|Moonlander flashed|||2000" "$(cat "$POPUPS")"
+: > "$POPUPS"
+unplug; sleep 0.3; boot 0483 df11
+if wait_for 3 popup_is "moonlander-flash|Moonlander ready to flash|||2000"; then
+    pass "the STM32 DFU, right after a Moonlander left: that Moonlander, ready to flash"
+else
+    bad "the STM32 DFU, right after a Moonlander left: that Moonlander, ready to flash"; sed 's/^/         | /' "$POPUPS"
+fi
+unboot; sleep 0.3; plug
+wait_for 3 popup_is "moonlander|Moonlander flashed|||2000" && pass "and back: flashed" \
+    || { bad "and back: flashed"; sed 's/^/         | /' "$POPUPS"; }
+: > "$POPUPS"
+boot 0483 df11; sleep 2
+check "an STM32 DFU with no ZSA keyboard leaving for it: somebody else's device, never said" "" "$(cat "$POPUPS")"
+unboot
+sleep 1
+
 check "the files it keeps while it runs: contract/runtime.txt's three" "layer|pid|status" \
     "$(ls "$RUN" 2>/dev/null | paste -sd'|')"
 check "SIGTERM stops it" "stopped" "$(real stop)"
@@ -357,7 +408,7 @@ check "and status agrees" "stopped" "$(real status)"
 # nothing did.
 rm -f "$RUN/status" "$RUN/pid" "$RUN/layer"
 set_layer 1
-OUT=$(env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" QS_PKG_BIN_DIR="$RBIN" \
+OUT=$(env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" JAYOS_MOONLANDER_TRANSPORT=keymapp QS_PKG_BIN_DIR="$RBIN" \
     QS_SCRIPTS_DIR="$SCR" QS_USB_ROOT="$ROOT" KEYMAPP_SOCKET="$SOCK" \
     timeout 1.5 "$REAL" --probe 2>&1 </dev/null)
 has   "probe: it watches the bus for hotplug" "$OUT" "^watching $ROOT/dev/bus/usb for hotplug$"
@@ -370,7 +421,7 @@ rm -rf "$ROOT/dev"
 : > "$POPUPS"; rm -f "$RUN/status" "$RUN/pid"
 check "started where inotify has nothing to watch" "started" "$(real start)"
 wait_for 3 status_has "plugged in" || true
-OUT=$(env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" QS_USB_ROOT="$ROOT" \
+OUT=$(env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" JAYOS_MOONLANDER_TRANSPORT=keymapp QS_USB_ROOT="$ROOT" \
     KEYMAPP_SOCKET="$SOCK" timeout 0.5 "$REAL" --probe 2>&1 </dev/null)
 has   "and its probe says it reads the bus instead" "$OUT" "^cannot watch $ROOT/dev/bus/usb; reading the bus every 2s$"
 rm -rf "$DEV/1-4"
