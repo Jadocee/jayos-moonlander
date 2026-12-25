@@ -3,6 +3,10 @@
 //!
 //!     jayos-moonlander-osd            watch and report changes
 //!     jayos-moonlander-osd --probe    print what it sees as it changes, and exit on Ctrl-C
+//!     jayos-moonlander-osd ask <request>
+//!                                     one request to the running daemon's socket
+//!     jayos-moonlander-osd once [--board <name>] list|<request>
+//!                                     one request to the board, with no daemon
 //!
 //! The caps lock popup's counterpart for the Moonlander, run and stopped the
 //! same way: hypr/moonlander-osd.sh is daemon-lifecycle.sh over this, the
@@ -62,9 +66,24 @@
 //! board.sock`, 0600 in a 0700 directory, answering only this account: the
 //! board's commands over the session this daemon keeps, for jayos-moonlander's
 //! verbs, and `status`. Under Keymapp's API, or with no session, a command is
-//! answered as one to send another way, and the verb goes through kontroll as
-//! it always did. `--probe` serves no socket. `jayos-moonlander-osd ask
+//! answered as one to send another way, and the verb goes through `once`,
+//! below. A session of the daemon's own that cannot take a command -- one
+//! still pairing, or a board whose firmware is too old -- refuses it instead:
+//! `once` would open the same node and take the board's one session from
+//! this daemon. `--probe` serves no socket. `jayos-moonlander-osd ask
 //! <request>` is the client.
+//!
+//! ONE COMMAND, WITH NO DAEMON. `jayos-moonlander-osd once [--board <name>]
+//! <request>` opens the board itself, runs the whole handshake, sends the one
+//! request the socket would have taken, waits for its barrier and closes the
+//! node: what jayos-moonlander does where no daemon holds the board, which
+//! ZSA's kontroll did for it before 1.2.0. `--board` names the board by the
+//! name it gives itself, the one `once list` says and a choice of board is
+//! kept by; with none, the first, as the daemon takes it. `once list` reads
+//! sysfs alone and opens nothing; `once status` pairs and says what the
+//! socket's `status` says. Each pairing is the board's one live session for
+//! as long as it lasts, so a `once` beside Keymapp's live view takes the
+//! board from it, as kontroll 2 did.
 //!
 //! NOT POLLED FOR A KEYBOARD THAT IS NOT THERE
 //!
@@ -83,11 +102,11 @@
 //! and asked for every `ASK_EVERY` to feel like the caps lock popup. Only
 //! while a ZSA keyboard is plugged in, which is the whole of the cost.
 //!
-//! kontroll is ZSA's command line over that API, and moonlander.sh uses it
-//! for everything it sets. Here it would be a process, a multi-threaded tokio
-//! runtime and a fresh connection four times a second for a whole session, to
-//! read one number. So this asks itself, over the same Unix socket kontroll
-//! finds the same way: `$KEYMAPP_SOCKET`, else `.keymapp/keymapp.sock` in the
+//! kontroll 1 is ZSA's command line over that API. Here it would be a
+//! process, a multi-threaded tokio runtime and a fresh connection four times
+//! a second for a whole session, to read one number, and this package needs
+//! no kontroll at all since 1.2.0. So this asks itself, over the same Unix
+//! socket kontroll finds the same way: `$KEYMAPP_SOCKET`, else `.keymapp/keymapp.sock` in the
 //! configuration directory -- `$XDG_CONFIG_HOME` when it is absolute,
 //! otherwise `~/.config`, as kontroll's `directories` crate resolves it.
 //!
@@ -1179,7 +1198,7 @@ fn names_from(envelope: &str) -> Vec<String> {
 ///
 /// "Symbols layer" for a layer with a name, and the name alone when it says
 /// "layer" already, since "Nav layer layer" says it twice. An unnamed layer is
-/// its number, which is the index kontroll reports and moonlanderDefaultLayer
+/// its number, which is the index the board reports and moonlanderDefaultLayer
 /// takes: base is 0.
 ///
 /// A layer titled "Layer" and nothing else is unnamed. That is the title Oryx
@@ -1611,8 +1630,8 @@ enum Reading {
     Layer(i32),
 }
 
-/// Whether a process called keymapp runs, by its name as the command's
-/// `pgrep -xi keymapp` asks, and only for which reason a failure gives.
+/// Whether a process called keymapp runs, by its name as `pgrep -xi
+/// keymapp` would ask it, and only for which reason a failure gives.
 fn keymapp_running() -> bool {
     sysfs::entry_names("/proc").iter().filter(|n| n.bytes().all(|b| b.is_ascii_digit())).any(
         |pid| {
@@ -1723,8 +1742,11 @@ fn serve(line: &str, source: &mut Source, down: &str, status: &str) -> String {
             _ => control::elsewhere("this daemon has no connection of its own to a board"),
         },
         Ok(Request::Board(command)) => match source {
+            // Refused, not sent elsewhere: the one other way is a connection
+            // of its own to the same node, whose pairing would take the
+            // board's one session from this daemon's mid-handshake.
             Source::Direct(d) => match d.session.can_command() {
-                Err(why) => control::elsewhere(&why),
+                Err(why) => control::refused(&why),
                 Ok(()) => {
                     match session::run(&mut d.link, &mut d.session, d.iface.model, &command) {
                         Ok(()) => control::ok(),
@@ -1755,6 +1777,119 @@ fn say(layer: i32, names: &[String], probe: bool, osd: &mut Osd) {
         eprintln!("  {message}");
     } else {
         osd.show(ICON_LAYER, &message, LAYER_MS);
+    }
+}
+
+// ── one command, with no daemon ─────────────────────────────────────────────
+
+/// `jayos-moonlander-osd once [--board <name>] <request>`: the header's ONE
+/// COMMAND, WITH NO DAEMON. Prints one line of JSON, the socket's answer for
+/// the same request, and exits 0 where it was done -- `status` and `list`
+/// always, since a reason is their answer -- 1 where it was refused, and 2
+/// for a usage error.
+fn once(args: &[String]) -> ExitCode {
+    let (board, words) = match args {
+        [flag, name, rest @ ..] if flag == "--board" => (Some(name.as_str()), rest),
+        rest => (None, rest),
+    };
+    let line = words.join(" ");
+    if line.trim().is_empty() || line.len() > control::MAX_REQUEST || line.contains('\n') {
+        eprintln!(
+            "usage: jayos-moonlander-osd once [--board <name>] list|<request>, one line (src/control.rs lists them)"
+        );
+        return ExitCode::from(2);
+    }
+    let (reply, code) = once_reply(&usb_root(), board, &line);
+    println!("{reply}");
+    ExitCode::from(code)
+}
+
+/// Every ZSA keyboard's raw HID interface, as `list` says them: by index,
+/// in the order the daemon looks for them, with the name the board gives
+/// itself -- the name a choice of board is kept by. No node is opened.
+fn once_list(root: &Path) -> String {
+    let boards: Vec<Value> = hidraw::find(root)
+        .iter()
+        .enumerate()
+        .map(|(index, iface)| serde_json::json!({"index": index, "name": iface.label}))
+        .collect();
+    Value::Array(boards).to_string()
+}
+
+/// The answer to one request, and the exit status that goes with it.
+fn once_reply(root: &Path, board: Option<&str>, line: &str) -> (String, u8) {
+    if line.trim() == "list" {
+        return (once_list(root), 0);
+    }
+    let request = match control::parse(line) {
+        Ok(request) => request,
+        Err(why) => return (control::refused(&why), 1),
+    };
+    let command = match request {
+        Request::Status => None,
+        Request::Board(command) => Some(command),
+        Request::Pair => {
+            return (
+                control::refused(
+                    "pair is the daemon's: a connection for one command pairs as it opens",
+                ),
+                1,
+            )
+        }
+    };
+    let mut out = StatusReply { ok: true, state: "idle", ..StatusReply::default() };
+    let found = hidraw::find(root);
+    let iface = match board {
+        Some(name) => found.into_iter().find(|i| i.label == name),
+        None => found.into_iter().next(),
+    };
+    let Some(iface) = iface else {
+        let why = match board {
+            Some(name) => format!("{name}, the keyboard chosen with connect, is not plugged in"),
+            None if !look(root).boards.is_empty() => {
+                "the board has no raw HID interface: its firmware may not be Oryx's".to_string()
+            }
+            None => "no ZSA keyboard plugged in".to_string(),
+        };
+        return match command {
+            None => {
+                out.why = why;
+                (serde_json::to_string(&out).unwrap_or_default(), 0)
+            }
+            Some(_) => (control::refused(&why), 1),
+        };
+    };
+    out.transport = Some("direct");
+    out.board = Some(iface.label.clone());
+    let paired = Link::open(&iface.node).map_err(|e| open_failure(&e, keymapp_running)).and_then(
+        |mut link| session::pair(&mut link, Instant::now(), failure_words).map(|s| (link, s)),
+    );
+    let (mut link, mut session) = match paired {
+        Ok(paired) => paired,
+        Err(why) => {
+            return match command {
+                None => {
+                    out.state = "down";
+                    out.why = why;
+                    (serde_json::to_string(&out).unwrap_or_default(), 0)
+                }
+                Some(_) => (control::refused(&why), 1),
+            };
+        }
+    };
+    let Some(command) = command else {
+        out.state = "ready";
+        out.firmware = session.firmware.as_ref().map(|f| f.to_string());
+        out.protocol = session.protocol;
+        out.layer = session.layer.map(i32::from);
+        if session.layer.is_none() {
+            out.why = NO_LAYER_YET.to_string();
+        }
+        return (serde_json::to_string(&out).unwrap_or_default(), 0);
+    };
+    match session::run(&mut link, &mut session, iface.model, &command) {
+        Ok(()) => (control::ok(), 0),
+        Err(why) => (control::refused(&why), 1),
     }
 }
 
@@ -2063,6 +2198,9 @@ fn main() -> ExitCode {
     if argv.first().map(String::as_str) == Some("ask") {
         return control::ask(&argv[1..]);
     }
+    if argv.first().map(String::as_str) == Some("once") {
+        return once(&argv[1..]);
+    }
     // `--probe` from anywhere in argv and nothing else looked at, for the
     // reason jayos-lock-osd gives at its own `has("probe")`: a daemon that
     // refused to start over a mistyped flag in a login script would leave the
@@ -2088,8 +2226,8 @@ fn main() -> ExitCode {
     if !dir.join("pid").exists() {
         return emit::failure(format!("could not write {}", dir.join("pid").display()));
     }
-    // No socket is no reason to stop: the popups go on, and the verbs go
-    // through kontroll as they did before 1.1.0.
+    // No socket is no reason to stop: the popups go on, and the verbs open
+    // the board themselves, through `once`.
     let server = match control::Server::bind(&control::socket_dir()) {
         Ok(server) => Some(server),
         Err(e) => {
@@ -3217,6 +3355,114 @@ mod tests {
             (Value::Bool(false), true)
         );
         assert_eq!(serve("status", &mut source, "", r#"{"ok":true}"#), r#"{"ok":true}"#);
+    }
+
+    /// A raw HID interface of a ZSA keyboard under `root`, as sysfs lays
+    /// one out, whose node is `dev/<name>`.
+    fn raw_hid(root: &Path, name: &str, pid: &str, label: &str) {
+        let device = root.join("sys/class/hidraw").join(name).join("device");
+        fs::create_dir_all(&device).unwrap();
+        fs::write(
+            device.join("uevent"),
+            format!("HID_ID=0003:00003297:0000{pid}\nHID_NAME=ZSA Technology Labs {label}\n"),
+        )
+        .unwrap();
+        fs::write(device.join("report_descriptor"), [0x06, 0x60, 0xFF, 0x09, 0x61]).unwrap();
+    }
+
+    #[test]
+    fn once_lists_the_boards_by_the_names_they_give_and_opens_nothing() {
+        let root = tmpdir("once-list");
+        assert_eq!(once_reply(&root, None, "list"), ("[]".to_string(), 0));
+        raw_hid(&root, "hidraw3", "1969", "Moonlander Mark I");
+        raw_hid(&root, "hidraw7", "1977", "Voyager");
+        assert_eq!(
+            once_reply(&root, None, "list"),
+            (
+                r#"[{"index":0,"name":"Moonlander Mark I"},{"index":1,"name":"Voyager"}]"#
+                    .to_string(),
+                0
+            )
+        );
+        assert!(!root.join("dev").exists(), "no node was looked for, let alone opened");
+    }
+
+    #[test]
+    fn once_with_no_board_says_why_and_a_chosen_board_is_never_the_other() {
+        let root = tmpdir("once-none");
+        let (status, code) = once_reply(&root, None, "status");
+        let status: Value = serde_json::from_str(&status).unwrap();
+        assert_eq!(
+            (code, status["ok"].clone(), status["state"].clone(), status["why"].clone()),
+            (0, Value::Bool(true), serde_json::json!("idle"), serde_json::json!(IDLE))
+        );
+        assert_eq!(
+            once_reply(&root, None, "layer 2"),
+            (control::refused(IDLE), 1),
+            "a command with no board is refused"
+        );
+        // A board on the bus with no raw interface: its firmware's, said.
+        let usb = root.join("sys/bus/usb/devices/1-4");
+        fs::create_dir_all(&usb).unwrap();
+        fs::write(usb.join("idVendor"), "3297\n").unwrap();
+        fs::write(usb.join("idProduct"), "1969\n").unwrap();
+        let (refused, code) = once_reply(&root, None, "color #112233");
+        assert_eq!(code, 1);
+        assert!(refused.contains("no raw HID interface"), "{refused}");
+        // The Voyager is there, and the Moonlander chosen is not: refused,
+        // and the Voyager's node never opened.
+        raw_hid(&root, "hidraw7", "1977", "Voyager");
+        let chosen = "Moonlander Mark I, the keyboard chosen with connect, is not plugged in";
+        assert_eq!(
+            once_reply(&root, Some("Moonlander Mark I"), "layer 1"),
+            (control::refused(chosen), 1)
+        );
+        let (status, _) = once_reply(&root, Some("Moonlander Mark I"), "status");
+        assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["why"], chosen);
+        // The Voyager chosen: its node, which is not there, is what is said.
+        let (status, code) = once_reply(&root, Some("Voyager"), "status");
+        let status: Value = serde_json::from_str(&status).unwrap();
+        assert_eq!(
+            (code, status["state"].clone(), status["board"].clone(), status["transport"].clone()),
+            (
+                0,
+                serde_json::json!("down"),
+                serde_json::json!("Voyager"),
+                serde_json::json!("direct")
+            )
+        );
+    }
+
+    #[test]
+    fn once_refuses_what_is_no_request_and_the_daemons_pairing() {
+        let root = tmpdir("once-refused");
+        assert_eq!(once_reply(&root, None, "layer x").1, 1);
+        assert_eq!(once_reply(&root, None, "sideways").1, 1);
+        let (pair, code) = once_reply(&root, None, "pair");
+        assert_eq!(code, 1);
+        assert!(pair.contains("pair is the daemon's"), "{pair}");
+    }
+
+    #[test]
+    fn a_session_of_the_daemons_that_cannot_take_a_command_refuses_it_rather_than_send_it_on() {
+        let (ours, _board) = std::os::unix::net::UnixStream::pair().unwrap();
+        let link = Link::over(File::from(std::os::fd::OwnedFd::from(ours)));
+        let (session, _) = Session::start(Instant::now());
+        let iface = hidraw::Interface {
+            name: "hidraw3".into(),
+            node: PathBuf::from("/nowhere/hidraw3"),
+            pid: 0x1969,
+            model: Model::Moonlander,
+            label: "Moonlander Mark I".into(),
+            serial: None,
+        };
+        let mut source = Source::Direct(Box::new(Direct { iface, link, session }));
+        let reply: Value = serde_json::from_str(&serve("layer 2", &mut source, "", "{}")).unwrap();
+        assert_eq!(
+            (reply["ok"].clone(), reply.get("fallback").is_none()),
+            (Value::Bool(false), true),
+            "still pairing: refused, so nothing else opens the node it holds"
+        );
     }
 
     #[test]

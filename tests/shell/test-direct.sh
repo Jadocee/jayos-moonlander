@@ -4,7 +4,10 @@
 # against a fake board, from the handshake to the commands on its socket,
 # through a replug, a sleep's pairing again, firmware that says no layer at
 # pairing, a board Keymapp holds, and auto between Keymapp's API and the
-# board. And the guarantee: keystrokes leave nothing behind.
+# board. And the guarantee: keystrokes leave nothing behind. And
+# jayos-moonlander, the command, the whole way to the board with no kontroll
+# anywhere: through the daemon, and with no daemon through
+# `jayos-moonlander-osd once`, which opens the board itself.
 #
 #   tests/shell/test-direct.sh
 #
@@ -404,18 +407,18 @@ check "a request that is none: refused" "[1]" "$(ask sideways | tail -1)"
 sent >/dev/null
 
 # ── the command, the whole way ───────────────────────────────────────────────
-step "jayos-moonlander, the command, through the daemon to the board, with no kontroll on the machine"
+step "jayos-moonlander, the command, through the daemon to the board"
 
-# The command as JayOS runs it, from beside the daemon, under a PATH of this
-# machine's commands with no kontroll: what it does here, the daemon did.
+# The command as JayOS runs it, from beside the daemon: what it does here,
+# the daemon did, since a handshake of its own would be on the board's log.
+# The command names no kontroll (tests/shell/test-cli.sh holds that), so a
+# kontroll on this machine is never reached.
 cli() {
     env -i HOME="$WORK/home" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK/run" QS_PKG_BIN_DIR="$RBIN" \
         QS_USB_ROOT="$ROOT" KEYMAPP_SOCKET="$WORK/keymapp.sock" bash "$REPO/src/jayos-moonlander" "$@" 2>&1
     echo "[$?]"
 }
-if command -v kontroll >/dev/null 2>&1 && [[ "$(command -v kontroll)" == /usr/bin/* || "$(command -v kontroll)" == /bin/* ]]; then
-    skip "the command with no kontroll not exercised: this machine has one in /usr/bin"
-else
+{
     sent >/dev/null
     OUT=$(cli status)
     check "status: from the daemon, the layer named by the package's helper" \
@@ -428,10 +431,14 @@ else
     check "status-led 4 on" "[0]|07 04 01" "$(cli status-led 4 on | tail -1)|$(sent | grep '^07' | cut -d' ' -f1-3)"
     check "color, said as ever" "#abcdef|[0]|09 ab cd ef" \
         "$(cli color abcdef | paste -sd'|')|$(sent | grep '^09' | cut -d' ' -f1-4)"
-    check "list: the daemon's board" '[{"index":0,"name":"Moonlander Mark I","connected":true}]|[0]' \
-        "$(cli list | paste -sd'|')"
+    check "list: the board sysfs has, which is the daemon's, and nothing sent for it" \
+        '[{"index":0,"name":"Moonlander Mark I","connected":true}]|[0]|' "$(cli list | paste -sd'|')|$(codes)"
+    check "connect 0: the board kept by the name it gives itself" "Moonlander Mark I|[0]" "$(cli connect 0 | paste -sd'|')"
+    check "and kept, the daemon that holds it is still the way: no handshake of the command's own" \
+        "[0]|09 01 02 03|fe" "$(cli color 010203 | tail -1)|$(sent | cut -d' ' -f1-4 | sed 's/^fe .*/fe/' | paste -sd'|')"
+    cli disconnect >/dev/null
     sent >/dev/null
-fi
+}
 
 # ── pairing again ────────────────────────────────────────────────────────────
 step "pairing again, as after the machine slept"
@@ -451,7 +458,7 @@ else
     bad "unplugged: said"; sed 's/^/         | /' "$POPUPS"
 fi
 waits "and nothing plugged in, to the status" 3 status_is "running: no ZSA keyboard plugged in"
-check "a command with no board: sent the way it went before, through kontroll" "[3]" "$(ask layer 1 | tail -1)"
+check "a command with no board: sent on, for the command to open the board itself" "[3]" "$(ask layer 1 | tail -1)"
 sent >/dev/null; : > "$POPUPS"
 bus_plug; hid_plug; board replug
 waits "plugged back in: paired again" 5 status_is "$UP"
@@ -459,6 +466,50 @@ check "with a whole handshake" "00 01 fe" "$(codes)"
 check "and the layer it came up on, adopted silently" '{"layer":0,"plugged":true,"why":""}|moonlander|Moonlander Mark I connected|||2000' \
     "$(cat "$RUN/layer")|$(paste -sd'|' "$POPUPS")"
 stop
+
+# ── no daemon: the board opened for each verb ────────────────────────────────
+step "no daemon running: jayos-moonlander opens the board for each verb, through once"
+
+sent >/dev/null
+OUT=$(cli status)
+check "status: the board paired for it, the layer it said at pairing named" \
+    "direct|true|0|Base|xbJpL/q8Rm2a|6|[0]" \
+    "$(head -1 <<< "$OUT" | jq -r '"\(.transport)|\(.available)|\(.layer)|\(.layerName)|\(.firmware)|\(.protocol)"')|$(tail -1 <<< "$OUT")"
+check "with a whole handshake, and nothing else sent" "00 01 fe" "$(codes)"
+check "layer 2: a handshake, then paired again, SET_LAYER on 2 and the barrier" "[0]|00|01|fe|01|04 01 02|fe" \
+    "$(cli layer 2 | tail -1)|$(sent | cut -d' ' -f1-3 | sed -E 's/^(00|01|fe) .*/\1/' | paste -sd'|')"
+check "unset-layer: the layer the board said at pairing, turned off" "[0]|04 00 02" \
+    "$(cli unset-layer | tail -1)|$(sent | grep '^04' | cut -d' ' -f1-3)"
+check "key-color: one connection for every key, each at its LED" "[0]|06 05 ff 00 00|06 44 00 ff 00|1" \
+    "$(cli key-color '1=#ff0000' '71=#00ff00' | tail -1)|$(sent | tee "$WORK/kc" | grep '^06' | paste -sd'|')|$(grep -c '^00' "$WORK/kc")"
+check "brightness down 2" "[0]|08 00|08 00" "$(cli brightness down 2 | tail -1)|$(sent | grep '^08' | cut -d' ' -f1-2 | paste -sd'|')"
+check "status-led restore: all six off, then handed back" "[0]|6|0a 00" \
+    "$(cli status-led restore | tail -1)|$(sent | tee "$WORK/sl" | grep -c '^07 0[0-5] 00')|$(grep '^0a' "$WORK/sl" | cut -d' ' -f1-2)"
+board mode rgb-error
+check "a board that refuses a colour: its words, and 1" \
+    "the board's firmware has no RGB lighting to control|[1]" "$(cli color 445566 | paste -sd'|')"
+board mode rgb-ok
+sent >/dev/null
+check "list: sysfs's board, and the board sent nothing" '[{"index":0,"name":"Moonlander Mark I","connected":true}]|[0]|' \
+    "$(cli list | paste -sd'|')|$(codes)"
+check "connect 0, then a colour: the board it names, opened by that name" "Moonlander Mark I|[0]|[0]|00 01 fe 09 fe" \
+    "$(cli connect 0 | paste -sd'|')|$(cli color 123456 | tail -1)|$(codes)"
+mkdir -p "$WORK/home/.local/state/jayos-moonlander"
+echo Voyager > "$WORK/home/.local/state/jayos-moonlander/keyboard"
+check "a chosen board that is not plugged in: said, and the board that is sent nothing" \
+    "Voyager, the keyboard chosen with connect, is not plugged in|[1]|" "$(cli layer 1 | paste -sd'|')|$(codes)"
+check "and status says the same" '{"available":false,"reason":"Voyager, the keyboard chosen with connect, is not plugged in"}|[0]' \
+    "$(cli status | paste -sd'|')"
+check "disconnect: the choice forgotten, and the board reached again" "[0]|[0]" \
+    "$(cli disconnect)|$(cli color restore | tail -1)"
+sent >/dev/null
+board mode no-pair
+check "a board that will not pair: said, and 1" "the board did not pair|[1]" "$(cli layer 1 | paste -sd'|')"
+OUT=$(cli status)
+check "and status says why, over the board's own way" '{"available":false,"reason":"the board did not pair","transport":"direct"}|[0]' \
+    "$(paste -sd'|' <<< "$OUT")"
+board mode pair
+sent >/dev/null
 
 # ── firmware that says no layer at pairing ───────────────────────────────────
 step "firmware23 and 24: no layer at pairing, so its first is a change"
@@ -492,7 +543,7 @@ sent >/dev/null
 start
 waits "the status says Keymapp has the board" 5 status_is "running: Moonlander Mark I plugged in; no layer popups: Keymapp has the board"
 check "and the layer file" '{"layer":null,"plugged":true,"why":"Keymapp has the board"}' "$(cat "$RUN/layer")"
-check "and a command goes the way it went before" "[3]" "$(ask color restore | tail -1)"
+check "and a command is sent on, for the command to open the board itself" "[3]" "$(ask color restore | tail -1)"
 sleep 8
 TRIES=$(sent | grep -c '^01 ')
 if (( TRIES >= 2 && TRIES <= 3 )); then
@@ -565,7 +616,7 @@ waits "Keymapp's API answers with the board: the layer from Keymapp, as before 1
     status_is "running: Moonlander Mark I plugged in; layers from Keymapp"
 sleep 1
 check "and the board was never opened: nothing sent to it" "" "$(codes)"
-check "a command goes through kontroll, as before" "[3]" "$(ask layer 1 | tail -1)"
+check "a command is sent on, for the command to open the board itself" "[3]" "$(ask layer 1 | tail -1)"
 kill "$KMAPI" 2>/dev/null; wait "$KMAPI" 2>/dev/null; rm -f "$WORK/keymapp.sock"
 waits "Keymapp gone: the board's own connection takes the layer" 6 status_is "$UP"
 check "with the handshake" "00 01 fe" "$(codes)"

@@ -7,8 +7,8 @@
 # 2026-10-26 -- so the rule arrives when the setup is run and not before. Until 2026-11-12 JayOS's root helper wrote it into
 # /etc/udev/rules.d (jayos-app-install's zsa-rule verb, now gone); a copy left
 # there masks this one by basename and says the same. Keymapp has to open the
-# keyboard to read its layer, light it or flash it, and so do kontroll 2 and
-# jayos-moonlander-osd's own connection to it, which need no Keymapp.
+# keyboard to read its layer, light it or flash it, and so does
+# jayos-moonlander-osd's own connection to it, which needs no Keymapp.
 # `jayos-moonlander access` says which rule opens it.
 #
 # WHY THIS BESIDE ZSA's OWN. Arch's zsa-udev, in extra, which Keymapp's AUR
@@ -18,9 +18,9 @@
 # opens the Voyager's USB device to every account with MODE 0666. Where it is
 # installed the two agree, and this is redundant and harmless. It is here
 # because zsa-udev arrives only with Keymapp, and the board's own connection
-# -- jayos-moonlander-osd's, and kontroll 2's -- needs no Keymapp: a machine
-# that never installs it would open the board to nobody, which reads as a
-# keyboard that is not plugged in. Read from Arch's zsa-udev recipe and
+# -- jayos-moonlander-osd's, as the daemon and as `once` -- needs no Keymapp:
+# a machine that never installs it would open the board to nobody, which
+# reads as a keyboard that is not plugged in. Read from Arch's zsa-udev recipe and
 # wally's rules at that commit; no udev has run either file here.
 #
 # uaccess, as JayOS's 70-dualsense-hidraw.rules does and for its reasons:

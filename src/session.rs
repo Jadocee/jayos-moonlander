@@ -396,6 +396,48 @@ pub fn run(
     }
 }
 
+/// The whole handshake over `link`, from the first report to a ready
+/// session, within `HANDSHAKE`: a connection made for one command and closed
+/// after it, as `jayos-moonlander-osd once` makes one where no daemon holds
+/// the board. Every event is fed to the session as the daemon feeds it, the
+/// reports it calls for sent, and keystrokes dropped as everywhere else.
+/// `words` says a failed handshake in words, which the caller knows how to
+/// say -- whether Keymapp is running is its to ask.
+pub fn pair(
+    link: &mut Link,
+    now: Instant,
+    words: impl Fn(Failure) -> String,
+) -> Result<Session, String> {
+    let (mut session, first) = Session::start(now);
+    let reach = |e: std::io::Error| format!("could not reach the board: {e}");
+    for report in &first {
+        link.send(report).map_err(reach)?;
+    }
+    let mut events = Vec::new();
+    loop {
+        if let Some(failure) = session.failed() {
+            return Err(words(failure));
+        }
+        if session.ready() {
+            return Ok(session);
+        }
+        let Some(deadline) = session.deadline() else {
+            return Err(words(Failure::NoAnswer));
+        };
+        if link.wait(deadline) {
+            events.clear();
+            link.events(&mut events).map_err(|e| format!("the board's connection ended: {e}"))?;
+            for event in &events {
+                let (replies, _) = session.feed(event);
+                for report in &replies {
+                    link.send(report).map_err(reach)?;
+                }
+            }
+        }
+        session.tick(Instant::now());
+    }
+}
+
 /// When the machine slept: CLOCK_BOOTTIME counts a suspend and
 /// CLOCK_MONOTONIC does not, so the first running ahead of the second between
 /// two looks is time the machine spent asleep.
@@ -734,6 +776,97 @@ mod tests {
         let mut rest = Vec::new();
         board.read_to_end(&mut rest).unwrap();
         assert!(rest.is_empty(), "the board was sent {} bytes", rest.len());
+    }
+
+    /// The board's side of a whole handshake, played by a thread: the
+    /// serial, pairing with the layer after it where `layer` says one, and
+    /// `protocol` -- or nothing at all where `answer` is false. Hands back the
+    /// codes it was sent.
+    fn board_pairing(
+        mut socket: UnixStream,
+        answer: bool,
+        layer: Option<u8>,
+        protocol: u8,
+    ) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            loop {
+                let mut packet = [0u8; REPORT_SIZE + 1];
+                if socket.read_exact(&mut packet).is_err() {
+                    return seen;
+                }
+                seen.push(packet[1]);
+                if !answer {
+                    continue;
+                }
+                let mut out = Vec::new();
+                match packet[1] {
+                    0x00 => {
+                        let mut serial = vec![0x00];
+                        serial.extend_from_slice(b"xbJpL/q8Rm2a");
+                        serial.push(0xFE);
+                        out.push(event_report(&serial));
+                    }
+                    0x01 => {
+                        // A keystroke first: dropped, and no step of the
+                        // handshake.
+                        out.push(event_report(&[0x06, 0x2B, 0x3F, 0xFE]));
+                        out.push(event_report(&[0x04, 0xFE]));
+                        if let Some(layer) = layer {
+                            out.push(event_report(&[0x05, layer, 0xFE]));
+                        }
+                    }
+                    0xFE => {
+                        out.push(event_report(&[0xFE, protocol, 0xFE]));
+                        for report in &out {
+                            socket.write_all(report).unwrap();
+                        }
+                        return seen;
+                    }
+                    _ => {}
+                }
+                for report in &out {
+                    socket.write_all(report).unwrap();
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn a_connection_for_one_command_pairs_whole_and_knows_the_layer() {
+        let (mut link, board) = link_pair();
+        let played = board_pairing(board, true, Some(2), 6);
+        let session = pair(&mut link, Instant::now(), |f| format!("{f:?}")).unwrap();
+        assert!(session.ready());
+        assert_eq!((session.layer, session.protocol), (Some(2), Some(6)));
+        assert_eq!(session.firmware.as_ref().unwrap().to_string(), "xbJpL/q8Rm2a");
+        assert!(session.can_command().is_ok());
+        drop(link);
+        assert_eq!(played.join().unwrap(), vec![0x00, 0x01, 0xFE]);
+    }
+
+    #[test]
+    fn a_board_that_does_not_answer_the_one_command_handshake_is_said_in_time() {
+        let (mut link, board) = link_pair();
+        let played = board_pairing(board, false, None, 6);
+        let started = Instant::now();
+        let result = pair(&mut link, started, |f| format!("{f:?}"));
+        assert_eq!(result.unwrap_err(), "NoAnswer");
+        assert!(started.elapsed() < HANDSHAKE + Duration::from_millis(500));
+        drop(link);
+        assert_eq!(played.join().unwrap(), vec![0x00], "nothing after the serial went unanswered");
+    }
+
+    #[test]
+    fn an_old_board_pairs_for_one_command_and_is_then_refused_it() {
+        let (mut link, board) = link_pair();
+        let played = board_pairing(board, true, None, 3);
+        let mut session = pair(&mut link, Instant::now(), |f| format!("{f:?}")).unwrap();
+        assert_eq!(session.layer, None, "firmware that says no layer at pairing");
+        let refused = run(&mut link, &mut session, Model::Moonlander, &Command::Layer(1));
+        assert!(refused.unwrap_err().contains("protocol 3"));
+        drop(link);
+        assert_eq!(played.join().unwrap(), vec![0x00, 0x01, 0xFE], "and nothing sent for it");
     }
 
     // ── sleep ───────────────────────────────────────────────────────────────

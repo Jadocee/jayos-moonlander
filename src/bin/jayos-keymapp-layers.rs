@@ -19,7 +19,7 @@
 //!
 //! WHY THIS EXISTS
 //!
-//! `kontroll status` reports a layer NUMBER, so everything downstream says
+//! The board and Keymapp's API report a layer NUMBER, so everything downstream says
 //! "layer 3" where the keyboard's own software says "Symbols". Keymapp keeps
 //! the layout it flashed in a local SQLite file, and reading that is the way
 //! to get the names without asking Oryx over the network.
@@ -436,8 +436,8 @@ fn tidy(name: &str) -> String {
 
 /// The layers in the order their `position` numbers them.
 ///
-/// `position` is the layer's number in the firmware, which is what `kontroll
-/// status` reports and what the envelope is indexed by. It is trusted only
+/// `position` is the layer's number in the firmware, which is what the board
+/// and `jayos-moonlander status` report and what the envelope is indexed by. It is trusted only
 /// where every entry has one and together they number 0 to n-1 once each;
 /// anything else -- one missing, a repeat, a gap -- keeps the array's own
 /// order, which is the order Oryx's API listed ZSA's default layout in, and
