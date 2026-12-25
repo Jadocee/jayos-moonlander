@@ -6,7 +6,8 @@ where asked, Oryx's public API; a daemon that says when a ZSA keyboard is
 plugged in, unplugged, ready to flash or changes layer, reading the layer
 from Keymapp's API or from the board itself, and never a keystroke; a
 command for the board's layer, brightness, colours and status LEDs, through
-that daemon's connection to the board or kontroll; and the udev rule that
+that daemon's connection to the board or, with no daemon, a connection of its
+own made for each verb -- no kontroll; and the udev rule that
 opens the board to whoever is at the machine, without which neither Keymapp
 nor the daemon can reach it. Built for JayOS, usable without it.
 
@@ -17,7 +18,7 @@ overlay, the setup wizard, the lock screen's chip, the settings and the
 shell's own glue -- the LED colour taken from the wallpaper, the layer that
 follows the focused window, QWERTY for a game -- are JayOS's, and run the
 commands here from `/usr/bin`. Nothing here has met a real Moonlander or a
-real Keymapp: what runs, runs against a stand-in kontroll, a fake USB tree, a
+real Keymapp: what runs, runs against a stand-in daemon, a fake USB tree, a
 fake Keymapp, a fake board on a pseudo-terminal that plays the protocol as
 read from ZSA's sources, and a fake Oryx, and `docs/MOONLANDER.md` says which
 claims stand on what.
@@ -27,16 +28,16 @@ claims stand on what.
 | | |
 |---|---|
 | `src/bin/jayos-keymapp-layers.rs` | Keymapp's database, read-only, and Oryx's public API where asked: the revision on the keyboard, its layers' titles and keys, and where they came from. `names`, `parse`, `name <n>` and `layout`. |
-| `src/bin/jayos-moonlander-osd.rs` | The popups' daemon: the USB bus through inotify, the layer from Keymapp's gRPC socket or the board's own connection, a socket for the command's verbs, the shell's `osd.sh` for a popup, and three files for the shell. |
+| `src/bin/jayos-moonlander-osd.rs` | The popups' daemon: the USB bus through inotify, the layer from Keymapp's gRPC socket or the board's own connection, a socket for the command's verbs, the shell's `osd.sh` for a popup, and three files for the shell. And `once`, the same connection made for one request where no daemon runs. |
 | `src/oryx.rs`, `src/hidraw.rs`, `src/session.rs`, `src/control.rs` | The board's own connection: its raw HID protocol, with keystrokes dropped unread; its node; the handshake and the commands; the daemon's socket. |
 | `src/oryx_api.rs` | Oryx's public API for a revision's names and keys, opt-in, kept by revision. |
 | `src/support/` | Six files of JayOS's `jayos-core`, copied; its `mod.rs` says why a copy. |
-| `src/jayos-moonlander` | The command: `status`, `layer-names`, `list`, `layer`, `unset-layer`, `brightness`, `color`, `key-color`, `status-led`, `connect`, `disconnect`, `access` and `version`. Bash over the daemon's socket, else kontroll, 1 through Keymapp's API or 2 on its own. |
+| `src/jayos-moonlander` | The command: `status`, `layer-names`, `list`, `layer`, `unset-layer`, `brightness`, `color`, `key-color`, `status-led`, `connect`, `disconnect`, `access` and `version`. Bash over the daemon's socket, else `jayos-moonlander-osd once`, which opens the board itself. No kontroll since 1.2.0. |
 | `share/udev/70-zsa-uaccess.rules` | The rule that opens the board, installed to `/usr/lib/udev/rules.d/`. It says why this one and not ZSA's own. |
 | `contract/` | What JayOS tests its side against: the verbs, the daemon's files, the packaging steps and every installed path. See `contract/README.md`. |
 | `packaging/steps.sh` | Every build flag, proof and installed file, once, for both recipes. |
 | `packaging/arch/` | The recipe for this checkout, and the install file both recipes carry, which puts the rule into effect for a board already plugged in. |
-| `tests/shell/` | The command against a stand-in kontroll, a stand-in daemon and udev rules written there; the two programs, built, against a Keymapp database, a fake bus, a fake Keymapp, a fake board and a fake Oryx; the packaging; the releases. |
+| `tests/shell/` | The command against a stand-in daemon, a fake one on the real client's socket and udev rules written there; the two programs, built, against a Keymapp database, a fake bus, a fake Keymapp, a fake board and a fake Oryx; the packaging; the releases. |
 | `tools/` | `check.sh`, everything checked in one run; `contract.sh`; and the release scripts. |
 | `docs/` | `MOONLANDER.md`, how it works and what each claim stands on; `RELEASES.md`, how a release is made. |
 
@@ -48,10 +49,11 @@ On Arch, from a checkout:
 
 That installs `/usr/bin/jayos-keymapp-layers`, `/usr/bin/jayos-moonlander-osd`,
 `/usr/bin/jayos-moonlander`, the udev rule and the contract
-(`contract/files.txt` is the whole list). Keymapp and kontroll are ZSA's, in
-the AUR as `zsa-keymapp-bin` and `zsa-kontroll`, and are optional
-dependencies: without them the daemon reaches the board itself, and
-`jayos-moonlander status` says what is missing where it cannot. curl, which
+(`contract/files.txt` is the whole list). Keymapp is ZSA's, in the AUR as
+`zsa-keymapp-bin`, and an optional dependency: without it the daemon and the
+command reach the board themselves, and `jayos-moonlander status` says what
+is missing where they cannot. ZSA's kontroll is no dependency of any kind
+since 1.2.0, and nothing here runs one. curl, which
 pacman brings, asks Oryx for names, and only where
 `JAYOS_MOONLANDER_ORYX=1` or `--oryx` asks it to. JayOS carries a recipe of its own,
 `pkgbuilds/jayos-moonlander/PKGBUILD` there, which builds a release of this
@@ -60,8 +62,8 @@ the control room runs -- nothing of the Moonlander's is installed until
 somebody opts in there.
 
 Without JayOS: `jayos-moonlander status` and the other verbs work from a
-terminal, through a running `jayos-moonlander-osd`, under kontroll 2 as they
-are, and under kontroll 1 once Keymapp's API is started in its settings, and
+terminal, through a running `jayos-moonlander-osd` or, with none running,
+through a connection each verb makes for itself, and
 `jayos-moonlander-osd --probe` prints what the daemon sees.
 `JAYOS_MOONLANDER_TRANSPORT`, `auto`, `keymapp` or `direct`, says where the
 daemon reads the layer from (`docs/MOONLANDER.md`, *Which one*). The
