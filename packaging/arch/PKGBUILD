@@ -24,26 +24,28 @@
 # read.
 
 pkgname=jayos-moonlander
-pkgver=1.1.0
+pkgver=1.2.0
 pkgrel=1
-pkgdesc="ZSA Moonlander support for the JayOS shell: Keymapp's layer names and layout, the plug and layer popups, kontroll's commands, and the udev rule that opens the board"
+pkgdesc="ZSA Moonlander support for the JayOS shell: Keymapp's layer names and layout, the plug and layer popups, the board's commands, and the udev rule that opens the board"
 arch=('x86_64' 'aarch64')
 url="https://github.com/Jadocee/jayos-moonlander"
 license=('MIT')
 # glibc and gcc-libs for the two binaries, whose NEEDED list is libc, libm,
 # libgcc_s and the loader (steps.sh's check proves it on every build); SQLite
-# is compiled in. bash, jq, coreutils (timeout), procps-ng (pgrep), gawk and
-# grep for src/jayos-moonlander; systemd for udevadm, which the install file
+# is compiled in. bash, jq, coreutils (timeout), gawk and grep for
+# src/jayos-moonlander, which asks pgrep nothing since 1.2.0, when the
+# reasons it told apart went with kontroll; systemd for udevadm, which the install file
 # runs, and for logind, which acts on the rule's uaccess. tests/shell/
 # test-packaging.sh holds this list, and JayOS's copy of it, to each other.
-depends=('glibc' 'gcc-libs' 'bash' 'jq' 'coreutils' 'procps-ng' 'gawk' 'grep' 'systemd')
-# Keymapp and kontroll are ZSA's, and in the AUR alone, so they are not
-# dependencies a pacman -U could satisfy: JayOS's Moonlander setup installs
-# them first, through its jayos-aur, and this package answers without them
-# -- the daemon reaches the board itself, `status` says what is missing, and
-# the plug popups need neither. curl asks Oryx for names, only where asked to.
-optdepends=('zsa-keymapp-bin: Keymapp, whose API kontroll 1 and the layer popups read, and whose database the names come from'
-            'zsa-kontroll: kontroll, 1 through Keymapp or 2 on its own, which the verbs fall back to where the daemon holds no connection'
+depends=('glibc' 'gcc-libs' 'bash' 'jq' 'coreutils' 'gawk' 'grep' 'systemd')
+# Keymapp is ZSA's, and in the AUR alone, so it is not a dependency a
+# pacman -U could satisfy: JayOS's Moonlander setup installs it first,
+# through its jayos-aur, and this package answers without it -- the daemon
+# and `jayos-moonlander-osd once` reach the board themselves, and the plug
+# popups need nothing. kontroll, ZSA's command line, is no dependency of any
+# kind since 1.2.0: nothing here runs it. curl asks Oryx for names, only
+# where asked to.
+optdepends=('zsa-keymapp-bin: Keymapp, whose API the layer popups can read, and whose database the names come from'
             'curl: layer names from Oryx, where JAYOS_MOONLANDER_ORYX asks for them; pacman brings it already')
 # cargo is provided by the rustup package as well as by rust, so either
 # toolchain satisfies makepkg; git for JayOS's recipe's source line, kept

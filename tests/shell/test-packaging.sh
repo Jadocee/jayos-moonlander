@@ -257,7 +257,7 @@ check "it names no source of its own: the checkout is the source" "" \
     "$(sed -n 's/^source=(\(.*\))$/\1/p' "$RECIPE")"
 DEPS=$(sed -n "s/^depends=(\(.*\))$/\1/p" "$RECIPE" | tr -d "'")
 check "depends: the binaries' libraries, the command's tools, and systemd's udevadm" \
-    "glibc gcc-libs bash jq coreutils procps-ng gawk grep systemd" "$DEPS"
+    "glibc gcc-libs bash jq coreutils gawk grep systemd" "$DEPS"
 check "and the install file beside it is the recipe's" "jayos-moonlander.install" "$(sed -n 's/^install=//p' "$RECIPE")"
 
 # ── the install file ─────────────────────────────────────────────────────────

@@ -134,7 +134,7 @@ step_check() {
     # for nothing it tests.
     ( cd "$ROOT" && cargo test --frozen ) || die "the crate's tests failed"
     # And the release binaries and the CLI themselves, run the way JayOS runs
-    # them: against a stand-in kontroll, a fake USB tree, a fake Keymapp and a
+    # them: against a stand-in daemon, a fake USB tree, a fake Keymapp and a
     # fake board on a pty, never the machine's. A 2 is a failure here -- a
     # suite saying it examined nothing, over binaries that were just built --
     # since python3, which the fakes need, is in this recipe's checkdepends.

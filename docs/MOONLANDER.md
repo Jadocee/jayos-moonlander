@@ -37,7 +37,10 @@ shell's IPC; and `setup` and `setup-state`. It hands every verb listed in
 1.1.0 added what was never JayOS's: the board's own connection,
 `src/oryx.rs`, `src/hidraw.rs`, `src/session.rs` and `src/control.rs`, and
 names from Oryx's public API, `src/oryx_api.rs`. The next section and *Names
-without Keymapp* are their account.
+without Keymapp* are their account. 1.2.0 took kontroll out: where no daemon
+holds the board, the command opens it itself through
+`jayos-moonlander-osd once`, the daemon's own code run for one request, and
+nothing in the package runs, installs or asks for kontroll (*The command*).
 
 ## The board's own connection
 
@@ -46,7 +49,9 @@ switched on in Keymapp's settings, and every command went through kontroll.
 A board run without Keymapp had no layer popups at all. Now
 `jayos-moonlander-osd` speaks to the board itself, over the raw HID interface
 Keymapp and kontroll 2 speak, wherever Keymapp's API does not answer, and the
-command's verbs go through it.
+command's verbs go through it -- or, since 1.2.0, through
+`jayos-moonlander-osd once`, the same connection made for one request,
+wherever the daemon does not hold it.
 
 ### Which one
 
@@ -54,9 +59,9 @@ command's verbs go through it.
 
 | Value | The layer from | The command's verbs through |
 |---|---|---|
-| `auto`, the default | Keymapp's API where it answers with the board, else the board itself | the daemon where it holds the board's connection, else kontroll |
-| `keymapp` | Keymapp's API alone, as before 1.1.0 | kontroll |
-| `direct` | the board itself alone | the daemon where it holds the board's connection, else kontroll |
+| `auto`, the default | Keymapp's API where it answers with the board, else the board itself | the daemon where it holds the board's connection, else `once` |
+| `keymapp` | Keymapp's API alone, as before 1.1.0 | `once` |
+| `direct` | the board itself alone | the daemon where it holds the board's connection, else `once` |
 
 Under `auto`, while the board's own connection is up, Keymapp is asked again
 every 30 seconds and taken back to where it answers with the board, the path
@@ -148,9 +153,13 @@ in, at most 4096 bytes within a second; one line of JSON out:
 `{"ok":true}`, `{"ok":false,"error":...}`, or
 `{"ok":false,"fallback":true,"error":...}` where the daemon is not the one to
 do it -- it reads the board through Keymapp, or holds no session -- and the
-verb goes through kontroll instead. `jayos-moonlander-osd ask <request>` is
-the client, and exits 0 for a command done, 1 for one refused, 3 where the
-daemon is not the one or not there, and 2 for a usage error.
+verb opens the board itself through `once` instead. A session the daemon
+holds that cannot take a command, one still pairing or a board whose
+firmware is too old, refuses it rather than send it on, since `once` would
+open the same node and pair over the daemon's handshake.
+`jayos-moonlander-osd ask <request>` is the client, and exits 0 for a
+command done, 1 for one refused, 3 where the daemon is not the one or not
+there, and 2 for a usage error.
 
 | Request | What the board is sent |
 |---|---|
@@ -181,88 +190,91 @@ until then.
 
 ## The command
 
-`jayos-moonlander` asks the daemon first and drives ZSA's kontroll
-otherwise. Where the daemon holds the board's own connection, a verb that
-sets something is one line on the socket and the board's answer back, over a
-session already paired, where kontroll 2 opens the board, pairs and closes it
-for each call, in up to two seconds. Where the daemon reads the board through
-Keymapp, holds no connection or is not running, the verb goes through
-kontroll as it did before 1.1.0. Its header gives each kontroll call as
-kontroll spells it, and the
-history: JayOS's script once called `set-layer 2`, `set-rgb-all r g b 0`,
-`unset-layer` and `set-brightness`, which kontroll 1.0.x refuses, and every
-call's output went to `/dev/null`, so nothing changed and nothing said so; and
-it tested a TCP port that kontroll 1.0.1 and later never use on Linux.
+`jayos-moonlander` asks the daemon first and opens the board itself
+otherwise, and both ways are this package's code. Where the daemon holds the
+board's own connection, a verb that sets something is one line on the socket
+and the board's answer back, over a session already paired. Where the daemon
+reads the board through Keymapp, holds no connection or is not running, the
+verb runs `jayos-moonlander-osd once`, which finds the board through sysfs,
+opens its raw HID node, runs the whole handshake, sends the request the
+socket would have taken, waits for its barrier and closes the node: the same
+reports, by the same code, in up to two seconds of handshake and two of
+command. Every call is bounded at twelve seconds, and one that runs out says
+so.
 
-### Two kontrolls
+### No kontroll
 
-kontroll 1 is a client of Keymapp's gRPC API. kontroll 2 opens the board
-itself, over raw HID, and needs no Keymapp. Both take every call the command
-makes in the same spelling, and 2 takes `--keyboard <index>` before any of
-them. What differs is what each says -- 2's `status --json` has no
-`keymapp_version` and gives `current_layer` as null where the board did not
-say one, and its `list` says `(USB)` or `(Bluetooth, ...)` where 1's says
-`(connected)` -- and `connect`, `connect-any` and `disconnect`, which 2 keeps
-only so old scripts run, and which do nothing there. So the command asks
-`kontroll --version`, once a run, where the two differ and nowhere else: an
-answered `status`, and a verb that sets something with no board chosen, make
-the one call they always made. Each call and sentence was read from
-kontroll's source at its tags 1.0.4 and v2.0.0.
+Until 1.2.0 the second way was ZSA's kontroll: kontroll 1, a client of
+Keymapp's gRPC API, which is off until it is started in Keymapp's settings,
+and kontroll 2, which opens the board over raw HID as `once` does. The two
+said different things -- 2's `status --json` had no `keymapp_version`, its
+`list` said `(USB)` where 1's said `(connected)`, and its `connect` did
+nothing -- so the command asked `kontroll --version` to tell them apart; it
+was an AUR package JayOS's setup installed and vetted; and it opened, paired
+and closed the board once for every key of a `key-color`. Everything it did
+for the command, the daemon's code already did: the handshake, the requests
+and the barrier. So `once` runs that code for one request, and the command
+names no kontroll at all, which `tests/shell/test-cli.sh` holds over its
+code with comments stripped, beside a kontroll on the PATH that records any
+call and is never run. What changes for a person: a board Keymapp holds,
+with no daemon, is reached as kontroll 2 reached it, by pairing, which takes
+the board's one live session from Keymapp's live view for as long as the
+request lasts, where kontroll 1 asked Keymapp to send it. A Keymapp whose
+API answers is still read, for the layer, by the daemon, and its database
+for the layers' names; neither needs kontroll.
 
 - **`status` says which way it asked.** `transport` is `direct` where the
-  daemon answered over the board's own connection, `keymapp` where Keymapp
-  answered kontroll 1, and `kontroll` where kontroll 2 reached the board;
+  board's own connection answered, the daemon's or `once`'s, and `keymapp`
+  where the daemon reads Keymapp's API and Keymapp answered with the board;
   `firmware` is the board's serial, `layout/revision`, and `protocol` its
   protocol version, each null where nothing said one. Every key the answer
   had before 1.1.0 is where it was:
   `{"available":true,"connected":true,"keyboard":"Moonlander Mark I","layer":2,"layerName":"Symbols","keymappApi":false,"transport":"direct","firmware":"xbJpL/q8Rm2a","protocol":6}`.
-  A failure is `{"available":false,"reason":...}` as before, with
-  `"transport":"direct"` where the reason is the daemon's and there is no
-  kontroll to ask instead.
-- **`status` tells the failures apart.** Under kontroll 1: kontroll missing
-  or older than 1.0.3, Keymapp not running, and Keymapp running with its API
-  off, which is Keymapp's default; a Keymapp connected to no keyboard is a
-  fourth. Under kontroll 2, kontroll's own reason, which is about the board:
-  none found, one no udev rule opens to you, or its words for anything else.
-  `layer` is null where kontroll 2 says the board gave none, rather than 0, a
-  layer JayOS's switching would take for one it can go back to.
-  `keymappApi` says whether Keymapp's API is there, which
-  `jayos-moonlander-osd` reads the layer from: true where kontroll 1 was
-  answered, and under kontroll 2 where the API's socket is. Each call is
-  bounded at five seconds, and one that runs out says so, since a Keymapp
-  that accepts the connection and never answers held a call for good.
-- **`list` is kontroll's list as JSON**,
-  `[{"index":0,"name":"Moonlander MK1","connected":true}]`, `connected` the
-  board the verbs reach: under kontroll 1 the one Keymapp is connected to,
-  and under 2 the kept board, else the first, which kontroll 2 opens when it
-  is named none. `[]` and 0 where kontroll was asked and sees none; `[]` and
-  1, with the reason on stderr, where it could not be asked.
+  A failure is `{"available":false,"reason":...}`, with `"transport":"direct"`
+  where the reason is the board's own connection's.
+- **`status` asks the daemon first, and opens the board only where the
+  daemon cannot say.** The daemon's answer stands where it holds the board's
+  own connection, whether that is ready, pairing or down -- `once` would only
+  try the same node again, over the daemon's handshake -- and where nothing
+  is plugged in. Where it reads Keymapp's API and Keymapp has no board, or
+  where no daemon answers, `once status` pairs and says what it found: the
+  board, or a reason -- none plugged in, a node no udev rule opens to you, a
+  board that did not answer or pair, Keymapp having it, or firmware not
+  built by Oryx. `layer` is null where the board said none, firmware23 and
+  24 until their first change, rather than 0, a layer JayOS's switching
+  would take for one it can go back to. `keymappApi` says whether Keymapp's
+  API is there, which the daemon reads the layer from: true where Keymapp
+  answered, and otherwise where its socket is.
+- **`list` is sysfs's list as JSON**, `once list`, which opens nothing:
+  `[{"index":0,"name":"Moonlander Mark I","connected":true}]`, each board by
+  the name it gives itself, `connected` the board the verbs reach -- the kept
+  board, else the first, which the daemon and `once` take when named none.
+  `[]` and 0 where there is none; `[]` and 1, with the reason on stderr,
+  where the list could not be read.
 - **`connect <index>` keeps the board by its name**, in
   `$XDG_STATE_HOME/jayos-moonlander/keyboard`: an index is a place in a list
-  that changes as boards come and go, and a Keymapp started again connects to
-  whichever board it likes. Every verb that reaches the board finds that name
-  in the list first, and kontroll 2 is given it as `--keyboard`, while
-  Keymapp, under kontroll 1, is connected to it where it is connected to
-  another board or to none. A kept board that is not plugged in is a failure,
-  never the other board. `connect` with no index, and `disconnect`, forget
-  it. Two boards of one model share a name, and kontroll 2 reaches only the
-  first of those anyway. With none kept, the usual case of one board, no
-  verb asks for the list.
-- **`unset-layer` is the firmware's `layer_off`.** With a layer, that layer
-  is turned off; with none, the layer the board is on, and the layer below it
-  comes back. Neither kontroll has the command, so without the daemon's
-  connection `unset-layer` with no layer is `set-layer 0`, as it always was,
-  and with a layer it is refused, saying why.
-- **`key-color` and `status-led`** take keys by Oryx's index, `<key>=<#rrggbb>`
-  up to 128 of them, and the six status LEDs by number, `on`, `off` or
-  `restore`. Without the daemon's connection they go through kontroll's
-  `set-rgb --led`, `set-status-led` and `restore-status-leds`, one call a key.
+  that changes as boards come and go. The daemon reaches the first board it
+  finds, so with a board kept it is asked only where its `status` names that
+  board, and `once` is otherwise given the name with `--board`. A kept board
+  that is not plugged in is a failure, never the other board. `connect` with
+  no index, and `disconnect`, forget it; neither has a connection to end.
+  Two boards of one model share a name, and `once` reaches only the first of
+  those. With none kept, the usual case of one board, no verb asks for more
+  than its own request. A board kept before 1.2.0 was kept by kontroll's
+  name for it, which need not be the name the board gives sysfs, and where
+  the two differ it is said as not plugged in until it is chosen again.
+- **`unset-layer` is the firmware's `layer_off`**, either way. With a
+  layer, that layer is turned off; with none, the layer the board is on, and
+  the layer below it comes back. Where the board has said no layer, it is a
+  move to layer 0, as `unset-layer` always was.
+- **`key-color` and `status-led`** take keys by Oryx's index,
+  `<key>=<#rrggbb>` up to 128 of them in one request, and the six status
+  LEDs by number, `on`, `off` or `restore`.
 - **`color` takes a colour and chooses none.** JayOS chooses it, from the
-  wallpaper's palette; this checks its shape, six hexadecimal digits, so that
-  nothing else reaches kontroll's parser, and holds it with `--sustain 0`.
-  `color restore` gives the layout's own colours back, through kontroll's
-  `restore-rgb-leds`, which JayOS asks for when the shell stops colouring
-  the board.
+  wallpaper's palette; this checks its shape, six hexadecimal digits, and
+  the board holds it until something else changes it. `color restore` gives
+  the layout's own colours back, the firmware's RGB control off, which JayOS
+  asks for when the shell stops colouring the board.
 - **`access` counts a rule for what it grants**, not for naming ZSA's vendor
   id: uaccess, a mode that opens the node to every account, or a group that
   exists and the person is in. A rule can name ZSA's vendor id and grant
@@ -420,6 +432,52 @@ overlay and doctor read them, and its `moonlander.sh` writes the note the
 daemon reads.
 
 ## What has run, and what has only been read
+
+RUN for 1.2.0, on 2026-12-25, in a container that is not Arch, under Rust
+1.100.1 and python3 3.13, with no Moonlander, no hidraw node, no Keymapp, no
+kontroll and no udev, all of it through `tools/check.sh`, which exits 0
+with one case not exercised, the same as 1.1.0's:
+
+- `cargo test`: 272 tests, 108 in the library, 92 in
+  `jayos-keymapp-layers` and 72 in the daemon. New: the one-request
+  handshake against a board played on a socket pair -- paired whole with the
+  layer it said, a silent board given up on within two seconds, an old
+  board paired and then refused its command with nothing sent -- `once list`
+  from a sysfs laid out in a scratch directory, opening nothing, `once` with
+  no board, with a chosen board that is not there beside one that is, and
+  refusing `pair`, and a daemon still pairing refusing a command rather than
+  sending it on.
+- `tests/shell/test-direct.sh`, 89 assertions, 17 more than 1.1.0's: with no
+  daemon running, the command's every kind of verb through `once` against
+  the fake board -- a whole handshake for each, `unset-layer` of the layer
+  the board said at pairing, every key of a `key-color` over one
+  connection, a board that refuses a colour or will not pair said in its
+  words, `list` sending the board nothing, a kept board opened by its name
+  and a kept board that is not plugged in refused with the board that is
+  sent nothing -- and, with the daemon running, a kept board the daemon
+  holds still reached through it, with no handshake of the command's own.
+- `tests/shell/test-cli.sh`, 100, rewritten: every verb against a stand-in
+  `jayos-moonlander-osd` that records whether the daemon or `once` was
+  asked and what, under a PATH with a kontroll that records any call, which
+  the last case holds was never run, and the command's code, comments
+  stripped, holds no kontroll; then the built client against a fake daemon
+  on its socket, and the built `once` over a bus with no board.
+  `tests/shell/test-layers.sh`, 29, its `status` case through a stand-in
+  daemon where it had a stand-in kontroll; `tests/shell/test-osd.sh`, 49;
+  `tests/shell/test-packaging.sh`, 44, with procps-ng out of `depends`;
+  `tests/shell/test-release.sh`, 59.
+- Eight mutations, each made in the tree, run against its suite and
+  restored, and each failed it: in the command, a kept board ignored when
+  choosing the daemon, `once` left unbounded, Keymapp with no board answered
+  without opening the board, and `list` marking the second board; in the
+  Rust, a daemon still pairing sending a command on, `--board` ignored, the
+  handshake's replies not sent, and its deadline never checked, which hung
+  the silent board's test until it was stopped.
+
+READ for 1.2.0, not run: everything READ for 1.1.0 below, and what a real
+board does with a connection opened, paired and closed for each request,
+and how Keymapp's live view takes having the board's session taken from it
+by one.
 
 RUN for 1.1.0, on 2026-12-21 and 22, in a container that is not Arch, under
 Rust 1.100.1, python3 3.13 and curl 8.5, with no Moonlander, no hidraw node,

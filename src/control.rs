@@ -1,11 +1,12 @@
 //! jayos-moonlander-osd's socket: the board's commands, over the one session
 //! the daemon keeps with it, for `jayos-moonlander`'s verbs.
 //!
-//! WHY A SOCKET. Over the board's own connection each command used to be a
-//! process that opened the board, paired and closed it -- kontroll 2 does, in
-//! up to two seconds a call -- and a colour for each of 72 keys was 72 of
-//! them. The daemon is paired already and reads the board's answers anyway,
-//! so a command is a line to it and the board's answer back.
+//! WHY A SOCKET. Without the daemon each command is a process that opens the
+//! board, pairs and closes it -- `jayos-moonlander-osd once` does, as
+//! kontroll 2 did, in up to two seconds of handshake a call -- and pairing
+//! takes the board's one live session from whoever held it. The daemon is
+//! paired already and reads the board's answers anyway, so a command is a
+//! line to it and the board's answer back.
 //!
 //! WHERE, AND WHO. `$XDG_RUNTIME_DIR/jayos-moonlander/board.sock`, resolved as
 //! the package's paths resolve the runtime directory (src/support/paths.rs),
@@ -30,7 +31,7 @@
 //! for one the board or the request refused, and `{"ok":false,"fallback":
 //! true,"error":...}` where the daemon is not the one to do it -- it reads the
 //! board through Keymapp, or has no session with it -- so that the command
-//! goes the way it went before 1.1.0, through kontroll. `status` answers
+//! opens the board itself, through `jayos-moonlander-osd once`. `status` answers
 //! `{"ok":true,"transport":...,"state":...}` with what the daemon knows.
 
 use crate::oryx::Rgb;
@@ -138,7 +139,7 @@ pub fn refused(why: &str) -> String {
     answer_line(&Answer { ok: false, fallback: None, error: Some(why) })
 }
 
-/// A command this daemon is not the one to do: the client goes on to kontroll.
+/// A command this daemon is not the one to do: the client goes on to `once`.
 pub fn elsewhere(why: &str) -> String {
     answer_line(&Answer { ok: false, fallback: Some(true), error: Some(why) })
 }
@@ -301,7 +302,7 @@ fn read_line(stream: &mut UnixStream, max: usize) -> io::Result<String> {
 /// The client: `jayos-moonlander-osd ask <request...>`. Prints the daemon's
 /// answer. Exit 0 when the command was done, 1 when it was refused, 3 when
 /// the daemon is not the one to do it or none answers, which the command
-/// takes as "go through kontroll", and 2 for nothing asked.
+/// takes as "open the board itself", and 2 for nothing asked.
 pub fn ask(words: &[String]) -> ExitCode {
     let line = words.join(" ");
     if line.trim().is_empty() || line.len() > MAX_REQUEST || line.contains('\n') {

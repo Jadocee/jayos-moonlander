@@ -130,15 +130,14 @@ PY
     check "a verb contract/layers-verbs.txt does not list: refused as a usage error, 2" "2" "$ST"
 
     # jayos-moonlander, which runs the helper where the package puts it
-    # (QS_PKG_BIN_DIR here), against a kontroll that says layer 1.
-    FAKE="$WORK/fake"; mkdir -p "$FAKE"
-    printf '#!/usr/bin/env bash\n[[ "$*" == "status --json" ]] || exit 2\n%s\n' \
-        "echo '{\"keymapp_version\":\"1.3.4\",\"keyboard\":{\"friendly_name\":\"Moonlander MK1\",\"current_layer\":1}}'" \
-        > "$FAKE/kontroll"
-    chmod +x "$FAKE/kontroll"
+    # (QS_PKG_BIN_DIR here), beside a stand-in daemon that says layer 1.
     HBIN="$WORK/helperbin"; mkdir -p "$HBIN"; ln -sf "$HELPER" "$HBIN/jayos-keymapp-layers"
+    printf '#!/usr/bin/env bash\n[[ "$*" == "ask status" ]] || exit 3\n%s\n' \
+        "echo '{\"ok\":true,\"transport\":\"direct\",\"state\":\"ready\",\"board\":\"Moonlander Mark I\",\"firmware\":null,\"protocol\":6,\"layer\":1,\"why\":\"\"}'" \
+        > "$HBIN/jayos-moonlander-osd"
+    chmod +x "$HBIN/jayos-moonlander-osd"
     echo "xbJpL/cW9nTe" > "$KDEV/1-4/serial"
-    OUT=$(env -i HOME="$WORK/home" PATH="$FAKE:/usr/bin:/bin" QS_PKG_BIN_DIR="$HBIN" \
+    OUT=$(env -i HOME="$WORK/home" PATH="/usr/bin:/bin" QS_PKG_BIN_DIR="$HBIN" \
         QS_KEYMAPP_DB="$KDB" QS_USB_ROOT="$KROOT" bash "$CLI" status 2>/dev/null </dev/null)
     check "jayos-moonlander status: layer 1's title, from the revision on the keyboard" "Middle" "$(jq -r .layerName <<< "$OUT")"
 
