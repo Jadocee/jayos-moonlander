@@ -68,13 +68,16 @@ else
 import json, sqlite3, sys
 def document(hash_id, created, titles):
     # 72 keys a layer, for `layout`: the base all KC_A but a layer-tap on
-    # key 27 that carries a field the helper must drop, the rest transparent,
+    # key 27 that carries a label and a field the helper must drop, a
+    # modified key at 28, the rest transparent,
     # and the second layer coloured in upper case.
     layers = []
     for i, t in enumerate(titles):
         keys = [{"tap": {"code": "KC_A" if i == 0 else "KC_TRANSPARENT"}} for _ in range(72)]
         if i == 0:
-            keys[27] = {"tap": {"code": "KC_GRAVE"}, "hold": {"code": "MO", "layer": 1}, "customLabel": "x"}
+            keys[27] = {"tap": {"code": "KC_GRAVE"}, "hold": {"code": "MO", "layer": 1}, "customLabel": "Ticks",
+                        "glowColor": "#ffffff"}
+            keys[28] = {"tap": {"code": "KC_C", "modifiers": {"leftAlt": False, "leftCtrl": True}}}
         layers.append({"title": t, "position": i, "color": "#B30000" if i == 1 else None, "keys": keys})
     layers.reverse()
     revision = {"hashId": hash_id, "title": "Edited", "model": "mk1", "createdAt": created, "layers": layers}
@@ -112,9 +115,11 @@ PY
     OUT=$(helper layout)
     check "layout: plugged, the Moonlander's geometry, its layers in position order, no error" \
         "true|moonlander|Base,Oldest,Layer|" "$(jq -r '"\(.plugged)|\(.geometry)|\([.layers[].title] | join(","))|\(.error)"' <<< "$OUT")"
-    check "72 keys a layer, a layer-tap as its two steps and nothing else of the key" \
-        '72|{"tap":{"code":"KC_GRAVE"},"hold":{"code":"MO","layer":1}}|{"tap":{"code":"KC_A"}}' \
+    check "72 keys a layer, a layer-tap as its two steps and its label, and nothing else of the key" \
+        '72|{"tap":{"code":"KC_GRAVE"},"hold":{"code":"MO","layer":1},"customLabel":"Ticks"}|{"tap":{"code":"KC_A"}}' \
         "$(jq -r '.layers[0].keys | length' <<< "$OUT")|$(jq -c '.layers[0].keys[27]' <<< "$OUT")|$(jq -c '.layers[0].keys[0]' <<< "$OUT")"
+    check "a modified key: the modifiers held with it, by name" '{"tap":{"code":"KC_C","modifiers":["leftCtrl"]}}' \
+        "$(jq -c '.layers[0].keys[28]' <<< "$OUT")"
     check "a colour lower-cased, and none where Oryx gave none" "#b30000|null" \
         "$(jq -r '"\(.layers[1].color)|\(.layers[0].color)"' <<< "$OUT")"
     echo 0 > "$KDEV/1-4/authorized"

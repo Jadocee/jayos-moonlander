@@ -250,11 +250,12 @@ python3 -I "$WORK/board.py" "$ROOT" hidraw3 "$CTL" "$SENT" "$ACKS" >/dev/null 2>
 KIDS+=("$!")
 wait_for 5 test -L "$ROOT/dev/hidraw3" || { echo "the fake board did not start: $(cat "$WORK/board.err")"; exit 2; }
 # board <words>: tell the fake board something, and wait for it to have done it.
+acked_past() { (( $(grep -c . "$ACKS") > $1 )); }
 board() {
     local n
     n=$(grep -c . "$ACKS")
     printf '%s\n' "$*" > "$CTL"
-    wait_for 3 eval '(( $(grep -c . "$ACKS") > n ))'
+    wait_for 3 acked_past "$n"
 }
 # What the board was sent since the last call, one report a line, the code
 # and the first parameters in hex.
@@ -311,7 +312,7 @@ check "the daemon starts" "0" "$(start; echo $?)"
 waits "it pairs with the board and says so" 4 status_is "$UP"
 check "the handshake: the serial asked, then pairing and the protocol, and nothing before the serial's answer" \
     "00 01 fe" "$(codes)"
-check "the layer the board said at pairing is in the layer file" '{"layer":0,"plugged":true,"why":""}' \
+check "the layer the board said at pairing is in the layer file" '{"arrivals":1,"layer":0,"plugged":true,"why":""}' \
     "$(cat "$RUN/layer" 2>/dev/null)"
 sleep 0.7
 check "and is not announced: it was there before anyone changed it" "" "$(cat "$POPUPS")"
@@ -335,7 +336,7 @@ if wait_for 3 popup_is "moonlander-layer|Symbols layer|||1200"; then
 else
     bad "a layer that stays: announced by its name"; sed 's/^/         | /' "$POPUPS"
 fi
-check "the layer file follows it" '{"layer":1,"plugged":true,"why":""}' "$(cat "$RUN/layer")"
+check "the layer file follows it" '{"arrivals":1,"layer":1,"plugged":true,"why":""}' "$(cat "$RUN/layer")"
 : > "$POPUPS"
 board layer 2; sleep 0.15; board layer 1
 sleep 1.2
@@ -373,13 +374,13 @@ OUT=$(ask layer 0)
 check "layer 0: done" '{"ok":true}|[0]' "$(paste -sd'|' <<< "$OUT")"
 check "paired first, then SET_LAYER on 0, then the barrier" "01 00 00 00 00|04 01 00 00 00|fe 00 00 00 00" \
     "$(sent | paste -sd'|')"
-wait_for 3 layer_is '{"layer":0,"plugged":true,"why":""}' && pass "and the layer the board moved to is read" \
+wait_for 3 layer_is '{"arrivals":1,"layer":0,"plugged":true,"why":""}' && pass "and the layer the board moved to is read" \
     || bad "and the layer the board moved to is read ($(cat "$RUN/layer"))"
 ask layer 2 >/dev/null; sent >/dev/null
 check "unset-layer 2: the firmware's layer_off, the layer below back" "[0]|04 00 02" \
     "$(ask unset-layer 2 | tail -1)|$(sent | sed -n 2p | cut -d' ' -f1-3)"
 ask layer 1 >/dev/null; sent >/dev/null
-wait_for 3 layer_is '{"layer":1,"plugged":true,"why":""}' || true
+wait_for 3 layer_is '{"arrivals":1,"layer":1,"plugged":true,"why":""}' || true
 check "unset-layer: the layer the board is on, turned off" "[0]|04 00 01" \
     "$(ask unset-layer | tail -1)|$(sent | sed -n 2p | cut -d' ' -f1-3)"
 check "color: every key one colour" "[0]|09 11 22 33" "$(ask color '#112233' | tail -1)|$(sent | cut -d' ' -f1-4 | head -1)"
@@ -463,7 +464,7 @@ sent >/dev/null; : > "$POPUPS"
 bus_plug; hid_plug; board replug
 waits "plugged back in: paired again" 5 status_is "$UP"
 check "with a whole handshake" "00 01 fe" "$(codes)"
-check "and the layer it came up on, adopted silently" '{"layer":0,"plugged":true,"why":""}|moonlander|Moonlander Mark I connected|||2000' \
+check "and the layer it came up on, adopted silently" '{"arrivals":2,"layer":0,"plugged":true,"why":""}|moonlander|Moonlander Mark I connected|||2000' \
     "$(cat "$RUN/layer")|$(paste -sd'|' "$POPUPS")"
 stop
 
@@ -519,7 +520,7 @@ board mode no-layer-at-pairing protocol=4
 start
 waits "paired, and the status says the layer comes at its next change" 4 \
     status_is "$UP, which says its layer when it next changes"
-check "the layer file: none, and why" '{"layer":null,"plugged":true,"why":"the board says its layer when it next changes"}' \
+check "the layer file: none, and why" '{"arrivals":1,"layer":null,"plugged":true,"why":"the board says its layer when it next changes"}' \
     "$(cat "$RUN/layer")"
 board layer 1
 if wait_for 3 popup_is "moonlander-layer|Symbols layer|||1200"; then
@@ -542,7 +543,7 @@ board mode no-pair
 sent >/dev/null
 start
 waits "the status says Keymapp has the board" 5 status_is "running: Moonlander Mark I plugged in; no layer popups: Keymapp has the board"
-check "and the layer file" '{"layer":null,"plugged":true,"why":"Keymapp has the board"}' "$(cat "$RUN/layer")"
+check "and the layer file" '{"arrivals":1,"layer":null,"plugged":true,"why":"Keymapp has the board"}' "$(cat "$RUN/layer")"
 check "and a command is sent on, for the command to open the board itself" "[3]" "$(ask color restore | tail -1)"
 sleep 8
 TRIES=$(sent | grep -c '^01 ')
@@ -645,13 +646,13 @@ step "--no-popups: the connection, the files and the socket, and no popup"
 start --no-popups
 waits "paired, quiet" 4 status_is "$UP"
 board layer 2
-wait_for 3 layer_is '{"layer":2,"plugged":true,"why":""}' && pass "the layer still read, into the layer file" \
+wait_for 3 layer_is '{"arrivals":1,"layer":2,"plugged":true,"why":""}' && pass "the layer still read, into the layer file" \
     || bad "the layer still read, into the layer file ($(cat "$RUN/layer"))"
 sleep 1
 check "and nothing shown" "" "$(cat "$POPUPS")"
 check "and the socket still served" "[0]" "$(ask color restore | tail -1)"
 board layer 0
-wait_for 3 layer_is '{"layer":0,"plugged":true,"why":""}' || true
+wait_for 3 layer_is '{"arrivals":1,"layer":0,"plugged":true,"why":""}' || true
 stop
 sent >/dev/null
 
@@ -668,7 +669,7 @@ has "and the layer the board moved to" "$OUT" '^  Media layer$'
 check "and no line that is not one of those: the keystrokes between them said nothing" "" \
     "$(grep -vE '^(watching .* for hotplug|transport: direct|  pairing with the board|  paired with Moonlander Mark I .*|  Media layer)$' <<< "$OUT")"
 check "and it served no socket of its own: the daemon's is not there" "" \
-    "$(ls "$WORK/run/jayos-moonlander" 2>/dev/null | grep -v '^board.sock$')"
+    "$(find "$WORK/run/jayos-moonlander" -mindepth 1 ! -name board.sock 2>/dev/null)"
 
 # ── no access ────────────────────────────────────────────────────────────────
 step "a node nobody opened to you"

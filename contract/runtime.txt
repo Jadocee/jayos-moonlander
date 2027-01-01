@@ -8,7 +8,9 @@
 # $QS_SCRIPTS_DIR or ~/.config/common/scripts. The socket is 0600 in a
 # directory of 0700, and answers only its own account; its requests are
 # src/control.rs's. tests/shell/test-osd.sh and tests/shell/test-direct.sh
-# hold the daemon to each line.
+# hold the daemon to each line. The layer file is one JSON object: `plugged`,
+# `layer`, a number or null, `why` for a null, and since 1.3.0 `arrivals`, how
+# many boards have come onto the bus since the daemon started.
 writes $RUN/moonlander-osd/pid
 writes $RUN/moonlander-osd/status
 writes $RUN/moonlander-osd/layer

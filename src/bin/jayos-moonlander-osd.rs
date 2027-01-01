@@ -162,14 +162,21 @@
 //!
 //! THE LAYER FILE
 //!
-//! `{"layer":2,"plugged":true,"why":""}`, written whenever it changes: the
-//! layer Keymapp reads the board on now -- not the settled one the popup waits
+//! `{"arrivals":1,"layer":2,"plugged":true,"why":""}`, written whenever it
+//! changes: the layer Keymapp reads the board on now -- not the settled one the popup waits
 //! for, because a panel on screen shows the layer under the hands -- or null
 //! with the reason there is none. It is written from readings this already
 //! takes, so the panel polls nothing; it reads the file only while it is up,
 //! and asks the bus itself whether a board is there, so a file left by a
 //! daemon that did not stop cleanly cannot put the panel up for a board that
 //! is gone. moonlander-osd.sh removes it on stop.
+//!
+//! `arrivals`, since 1.3.0, is how many boards have come onto the bus since
+//! the daemon started, the ones there as it started among them. A board keeps
+//! the colours it is sent in memory alone, so JayOS sends them again when a
+//! board comes back, and it reads this file every two seconds: a cable pulled
+//! and put back between two readings left the file as it was, and the board
+//! without them.
 //!
 //! A SWITCH moonlander.sh MADE IS ITS OWN TO SAY
 //!
@@ -371,6 +378,9 @@ fn board_name(product: Option<String>) -> String {
 struct Bus {
     boards: BTreeMap<String, String>,
     pids: BTreeMap<String, u16>,
+    /// The number the kernel gave each keyboard as it was plugged in, which
+    /// one plugged in again at the same port does not keep.
+    devnums: BTreeMap<String, String>,
     /// The bootloaders a ZSA keyboard restarts into to be flashed, by port:
     /// ZSA's own, with the model its product id says, and the generic STM32
     /// DFU, which says none -- any STM32 device can be one.
@@ -417,6 +427,9 @@ fn look(root: &Path) -> Bus {
             continue;
         }
         bus.boards.insert(name.clone(), board_name(sysfs::read(at.join("product"))));
+        if let Some(devnum) = sysfs::read(at.join("devnum")) {
+            bus.devnums.insert(name.clone(), devnum);
+        }
         if let Some(pid) = pid {
             bus.pids.insert(name, pid);
         }
@@ -463,6 +476,28 @@ struct PlugWatch {
     gone: Vec<Gone>,
     /// A bootloader that left, a keyboard expected back.
     flashing: Option<(Option<Model>, Instant)>,
+}
+
+/// How many boards have come onto the bus, for the layer file's `arrivals`.
+///
+/// By the number the kernel gave each as well as its port, so a board gone
+/// and back between two looks is counted: the loop can be held by a question
+/// to Keymapp while both happen.
+#[derive(Debug, Default)]
+struct Arrivals {
+    before: BTreeMap<String, Option<String>>,
+    count: u64,
+}
+
+impl Arrivals {
+    fn look(&mut self, bus: &Bus) {
+        let now: BTreeMap<String, Option<String>> =
+            bus.boards.keys().map(|port| (port.clone(), bus.devnums.get(port).cloned())).collect();
+        self.count +=
+            now.iter().filter(|(port, devnum)| self.before.get(*port) != Some(*devnum)).count()
+                as u64;
+        self.before = now;
+    }
 }
 
 /// A model's name, or a ZSA keyboard's where none is known.
@@ -1347,7 +1382,7 @@ const PAIRING: &str = "pairing with the board";
 const ENDED: &str = "the board's connection ended";
 
 /// The `layer` file's line: the header's THE LAYER FILE.
-fn layer_doc(plugged: bool, view: &View, idle: &str) -> String {
+fn layer_doc(plugged: bool, view: &View, idle: &str, arrivals: u64) -> String {
     let (layer, why) = if !plugged {
         (None, idle.to_string())
     } else {
@@ -1368,7 +1403,8 @@ fn layer_doc(plugged: bool, view: &View, idle: &str) -> String {
             View::Direct(DirectState::Down(why)) => (None, why.clone()),
         }
     };
-    serde_json::json!({"plugged": plugged, "layer": layer, "why": why}).to_string()
+    serde_json::json!({"arrivals": arrivals, "plugged": plugged, "layer": layer, "why": why})
+        .to_string()
 }
 
 fn write_layer_in(dir: &Path, doc: &str) {
@@ -1926,6 +1962,7 @@ fn watch(
 
     let mut osd = Osd { quiet: !popups, ..Osd::default() };
     let mut plugs = PlugWatch::default();
+    let mut arrivals = Arrivals::default();
     let mut boards: Option<BTreeMap<String, String>> = None;
     let mut layers = Layers::default();
     let mut names = Names::default();
@@ -1970,6 +2007,7 @@ fn watch(
         if now >= next_scan {
             let bus = look(&root);
             popups.extend(plugs.look(&bus, now));
+            arrivals.look(&bus);
             let Bus { boards: seen, held_back, .. } = bus;
             if seen.is_empty() {
                 keymapp = Err("no ZSA keyboard plugged in".to_string());
@@ -2140,7 +2178,7 @@ fn watch(
                 write_status_in(dir, &line);
                 said = line;
             }
-            let doc = layer_doc(plugged, &view, &idle);
+            let doc = layer_doc(plugged, &view, &idle, arrivals.count);
             if doc != layer_said {
                 write_layer_in(dir, &doc);
                 layer_said = doc;
@@ -2276,6 +2314,46 @@ mod tests {
     }
 
     #[test]
+    fn a_board_is_counted_as_it_comes_and_again_as_it_comes_back() {
+        let root = tmpdir("arrivals");
+        let devnum = |n: &str| {
+            fs::write(root.join("sys/bus/usb/devices/1-4/devnum"), format!("{n}\n")).unwrap();
+        };
+        let mut arrivals = Arrivals::default();
+        let mut count = |root: &Path| {
+            arrivals.look(&look(root));
+            arrivals.count
+        };
+        fs::create_dir_all(root.join("sys/bus/usb/devices")).unwrap();
+        assert_eq!(count(&root), 0, "no board yet");
+        device(&root, "1-4", ZSA_VENDOR, Some("Moonlander Mark I"));
+        devnum("5");
+        assert_eq!(count(&root), 1);
+        assert_eq!(count(&root), 1, "one that stays is counted once");
+        fs::remove_dir_all(root.join("sys/bus/usb/devices/1-4")).unwrap();
+        assert_eq!(count(&root), 1, "and a board that goes is not one that came");
+        device(&root, "1-4", ZSA_VENDOR, Some("Moonlander Mark I"));
+        // The kernel's numbers come round again, past 127.
+        devnum("5");
+        assert_eq!(count(&root), 2, "back at the same port and number");
+        // Gone and back between two looks: the port says nothing, the
+        // kernel's number does.
+        devnum("7");
+        assert_eq!(count(&root), 3);
+        device(&root, "1-5", ZSA_VENDOR, Some("Voyager"));
+        assert_eq!(count(&root), 4, "a second board comes too");
+        let doc: Value = serde_json::from_str(&layer_doc(
+            true,
+            &View::Direct(DirectState::Ready(Some(0))),
+            IDLE,
+            arrivals.count,
+        ))
+        .unwrap();
+        assert_eq!(doc["arrivals"], 4);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_layer_moonlander_sh_has_just_said_is_not_said_again() {
         assert!(said_already("0 1000\n", 0, 1000));
         assert!(said_already("0 1000", 0, 1005), "within SAID_FOR");
@@ -2387,22 +2465,23 @@ mod tests {
         let board = Board { name: "Moonlander MK1".into(), firmware: "x".into(), layer: 2 };
         let status = Ok(Status { keymapp: "2.0".into(), keyboard: Some(board) });
         assert_eq!(
-            layer_of(&layer_doc(true, &View::Keymapp(status.clone()), IDLE)),
+            layer_of(&layer_doc(true, &View::Keymapp(status.clone()), IDLE, 1)),
             (Value::Bool(true), serde_json::json!(2), serde_json::json!(""))
         );
         // One line, since the panel reads it whole.
-        assert!(!layer_doc(true, &View::Keymapp(status.clone()), IDLE).contains('\n'));
+        assert!(!layer_doc(true, &View::Keymapp(status.clone()), IDLE, 1).contains('\n'));
     }
 
     #[test]
     fn with_no_layer_the_layer_file_says_why() {
         let none = Ok(Status { keymapp: "2.0".into(), keyboard: None });
-        let (plugged, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(none.clone()), IDLE));
+        let (plugged, layer, why) =
+            layer_of(&layer_doc(true, &View::Keymapp(none.clone()), IDLE, 1));
         assert_eq!((plugged, layer), (Value::Bool(true), Value::Null));
         assert_eq!(why, "Keymapp is connected to no keyboard");
 
         let refused: Result<Status, String> = Err("Keymapp's API does not answer at /x".into());
-        let (_, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(refused.clone()), IDLE));
+        let (_, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(refused.clone()), IDLE, 1));
         assert_eq!(
             (layer, why),
             (Value::Null, serde_json::json!("Keymapp's API does not answer at /x"))
@@ -2410,7 +2489,7 @@ mod tests {
 
         let board = Board { name: "M".into(), firmware: "x".into(), layer: -1 };
         let negative = Ok(Status { keymapp: "2.0".into(), keyboard: Some(board) });
-        let (_, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(negative.clone()), IDLE));
+        let (_, layer, why) = layer_of(&layer_doc(true, &View::Keymapp(negative.clone()), IDLE, 1));
         assert_eq!((layer, why), (Value::Null, serde_json::json!("Keymapp reports no layer")));
     }
 
@@ -2419,7 +2498,7 @@ mod tests {
         let board = Board { name: "M".into(), firmware: "x".into(), layer: 3 };
         let stale = Ok(Status { keymapp: "2.0".into(), keyboard: Some(board) });
         assert_eq!(
-            layer_of(&layer_doc(false, &View::Keymapp(stale.clone()), IDLE)),
+            layer_of(&layer_doc(false, &View::Keymapp(stale.clone()), IDLE, 1)),
             (Value::Bool(false), Value::Null, serde_json::json!("no ZSA keyboard plugged in"))
         );
     }
@@ -2461,6 +2540,7 @@ mod tests {
         Bus {
             boards: boards.iter().map(|(p, n, _)| (p.to_string(), n.to_string())).collect(),
             pids: boards.iter().map(|(p, _, pid)| (p.to_string(), *pid)).collect(),
+            devnums: BTreeMap::new(),
             resetting: resetting.iter().map(|(p, m)| (p.to_string(), *m)).collect(),
             held_back: false,
         }
@@ -2623,7 +2703,7 @@ mod tests {
             format!("running: {reset}")
         );
         assert_eq!(
-            layer_of(&layer_doc(false, &View::Direct(DirectState::Pairing), reset)),
+            layer_of(&layer_doc(false, &View::Direct(DirectState::Pairing), reset, 1)),
             (Value::Bool(false), Value::Null, serde_json::json!(reset))
         );
     }
@@ -3235,22 +3315,22 @@ mod tests {
     fn the_layer_file_says_what_the_boards_own_connection_knows() {
         let ready = View::Direct(DirectState::Ready(Some(3)));
         assert_eq!(
-            layer_of(&layer_doc(true, &ready, IDLE)),
+            layer_of(&layer_doc(true, &ready, IDLE, 1)),
             (Value::Bool(true), serde_json::json!(3), serde_json::json!(""))
         );
         let unknown = View::Direct(DirectState::Ready(None));
-        assert_eq!(layer_of(&layer_doc(true, &unknown, IDLE)).2, NO_LAYER_YET);
+        assert_eq!(layer_of(&layer_doc(true, &unknown, IDLE, 1)).2, NO_LAYER_YET);
         assert_eq!(
-            layer_of(&layer_doc(true, &View::Direct(DirectState::Pairing), IDLE)).2,
+            layer_of(&layer_doc(true, &View::Direct(DirectState::Pairing), IDLE, 1)).2,
             PAIRING
         );
         let down = View::Direct(DirectState::Down(KEYMAPP_HAS_IT.to_string()));
         assert_eq!(
-            layer_of(&layer_doc(true, &down, IDLE)),
+            layer_of(&layer_doc(true, &down, IDLE, 1)),
             (Value::Bool(true), Value::Null, serde_json::json!(KEYMAPP_HAS_IT))
         );
         assert_eq!(
-            layer_of(&layer_doc(false, &ready, IDLE)).1,
+            layer_of(&layer_doc(false, &ready, IDLE, 1)).1,
             Value::Null,
             "unplugged, whatever it last said"
         );

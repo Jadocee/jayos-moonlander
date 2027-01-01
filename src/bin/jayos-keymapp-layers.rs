@@ -127,7 +127,15 @@
 //! ```
 //!
 //! Each key's four steps keep Oryx's names, `tap`, `hold`, `doubleTap` and
-//! `tapHold`, each reduced to its keycode and the layer a layer key goes to; a
+//! `tapHold`, each reduced to its keycode, the layer a layer key goes to and,
+//! since 1.3.0, the modifiers held with it; and the key keeps `customLabel`,
+//! the words its owner gave it in Oryx. A modified C is
+//! `{"tap":{"code":"KC_C","modifiers":["leftCtrl"]},"customLabel":"Copy"}`.
+//! Each of the two is left out where the layout has none, so a layout with
+//! neither prints as it always did. What a filled `modifiers` looks like is
+//! READ, NOT SEEN: it is null on every key of ZSA's default layout, so an
+//! object of booleans by name and a list of names are both taken, and
+//! anything else is none (`modifiers_in`). A
 //! step the key does not have is left out, so `{}` is a key with nothing on it
 //! and `{"tap":{"code":"KC_TRANSPARENT"}}` one that falls through to the layer
 //! below -- the two Oryx's API kept apart in ZSA's default layout, asked on
@@ -300,6 +308,9 @@ const MAX_KEYS: usize = 128;
 
 /// How much of a keycode is kept. Oryx's are `KC_A`, `MO`, `LCTL(KC_A)`.
 const MAX_CODE_CHARS: usize = 48;
+
+/// How many modifiers of a step are kept: a keyboard has eight, four a side.
+const MAX_MODIFIERS: usize = 8;
 
 /// The envelope every JSON verb prints.
 ///
@@ -865,15 +876,19 @@ fn row_text(value: SqlValue) -> Result<String, String> {
 // ── the layout, for the held Super ───────────────────────────────────────────
 
 /// One step of a key -- its tap, hold, double tap or tap-then-hold -- as the
-/// panel reads it: the keycode, and the layer a layer key goes to.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+/// panel reads it: the keycode, the layer a layer key goes to, and the
+/// modifiers held with it, by the names Oryx gives them.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
 struct Step {
     code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     layer: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    modifiers: Vec<String>,
 }
 
-/// One key, by Oryx's names for its steps; a step it does not have is left out.
+/// One key, by Oryx's names for its steps and its label; what it does not
+/// have is left out.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 struct Key {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -884,6 +899,8 @@ struct Key {
     double_tap: Option<Step>,
     #[serde(rename = "tapHold", skip_serializing_if = "Option::is_none")]
     tap_hold: Option<Step>,
+    #[serde(rename = "customLabel", skip_serializing_if = "Option::is_none")]
+    custom_label: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -922,7 +939,31 @@ fn step_in(value: Option<&Value>) -> Option<Step> {
         return None;
     }
     let layer = fields.get("layer").and_then(Value::as_u64).and_then(|l| u32::try_from(l).ok());
-    Some(Step { code: code.chars().take(MAX_CODE_CHARS).collect(), layer })
+    let modifiers = modifiers_in(fields.get("modifiers"));
+    Some(Step { code: code.chars().take(MAX_CODE_CHARS).collect(), layer, modifiers })
+}
+
+/// The modifiers held with a step: the names an object says true of, or the
+/// names in a list, each tidied as a layer's name is, and no more than a
+/// keyboard has. Which of the two Oryx writes has not been seen, only that
+/// it writes null for none (the header's THE LAYOUT), so anything else is
+/// none rather than a guess.
+fn modifiers_in(value: Option<&Value>) -> Vec<String> {
+    let names: Vec<&str> = match value {
+        Some(Value::Object(held)) => held
+            .iter()
+            .filter(|(_, on)| **on == Value::Bool(true))
+            .map(|(n, _)| n.as_str())
+            .collect(),
+        Some(Value::Array(names)) => names.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    names.into_iter().map(tidy).filter(|n| !n.is_empty()).take(MAX_MODIFIERS).collect()
+}
+
+/// A key's own label, tidied as a layer's name is, or none.
+fn label_in(value: Option<&Value>) -> Option<String> {
+    value.and_then(Value::as_str).map(tidy).filter(|label| !label.is_empty())
 }
 
 fn key_in(value: &Value) -> Key {
@@ -931,6 +972,7 @@ fn key_in(value: &Value) -> Key {
         hold: step_in(value.get("hold")),
         double_tap: step_in(value.get("doubleTap")),
         tap_hold: step_in(value.get("tapHold")),
+        custom_label: label_in(value.get("customLabel")),
     }
 }
 
@@ -2176,12 +2218,27 @@ mod tests {
         let titles: Vec<&str> = board.layers.iter().map(|l| l.title.as_str()).collect();
         assert_eq!(titles, ["Base", "Symbols"]);
         let base = &board.layers[0].keys;
-        assert_eq!(base[0].tap, Some(Step { code: "KC_GRAVE".into(), layer: None }));
-        assert_eq!(base[0].hold, Some(Step { code: "MO".into(), layer: Some(1) }));
-        assert_eq!(base[1].double_tap, Some(Step { code: "TO".into(), layer: Some(1) }));
-        assert_eq!(base[1].tap_hold, Some(Step { code: "OSL".into(), layer: Some(1) }));
+        assert_eq!(
+            base[0].tap,
+            Some(Step { code: "KC_GRAVE".into(), layer: None, ..Step::default() })
+        );
+        assert_eq!(
+            base[0].hold,
+            Some(Step { code: "MO".into(), layer: Some(1), ..Step::default() })
+        );
+        assert_eq!(
+            base[1].double_tap,
+            Some(Step { code: "TO".into(), layer: Some(1), ..Step::default() })
+        );
+        assert_eq!(
+            base[1].tap_hold,
+            Some(Step { code: "OSL".into(), layer: Some(1), ..Step::default() })
+        );
         let symbols = &board.layers[1].keys;
-        assert_eq!(symbols[0].tap, Some(Step { code: "KC_TRANSPARENT".into(), layer: None }));
+        assert_eq!(
+            symbols[0].tap,
+            Some(Step { code: "KC_TRANSPARENT".into(), layer: None, ..Step::default() })
+        );
         // An empty key is a key, kept in its place, with nothing on it.
         assert_eq!(symbols[1], Key::default());
         assert_eq!(symbols.len(), 3);
@@ -2214,13 +2271,77 @@ mod tests {
     }
 
     #[test]
+    fn modifiers_are_an_object_of_booleans_a_list_of_names_or_none() {
+        let of = |modifiers: Value| {
+            step_in(Some(&serde_json::json!({"code": "KC_C", "modifiers": modifiers})))
+                .expect("a step")
+                .modifiers
+        };
+        assert_eq!(of(serde_json::json!({"leftShift": false, "leftCtrl": true})), ["leftCtrl"]);
+        assert_eq!(of(serde_json::json!(["leftCtrl", " leftShift "])), ["leftCtrl", "leftShift"]);
+        for none in [
+            Value::Null,
+            serde_json::json!({}),
+            serde_json::json!([]),
+            serde_json::json!("leftCtrl"),
+            serde_json::json!(3),
+            serde_json::json!(true),
+            serde_json::json!({"leftCtrl": 1, "leftAlt": "true", "leftGui": null}),
+            serde_json::json!([1, null, {"leftCtrl": true}, "  "]),
+        ] {
+            assert!(of(none.clone()).is_empty(), "{none}");
+        }
+        // Bounded, in how many and in how long each is.
+        let many = of(serde_json::json!(vec!["m".repeat(60); 40]));
+        assert_eq!(many, vec!["m".repeat(MAX_NAME_CHARS); MAX_MODIFIERS]);
+    }
+
+    #[test]
+    fn a_label_is_text_cut_as_a_name_is_or_none() {
+        let of = |label: Value| key_in(&serde_json::json!({"customLabel": label})).custom_label;
+        assert_eq!(of(serde_json::json!("  Copy ")), Some("Copy".to_string()));
+        assert_eq!(of(serde_json::json!("x".repeat(60))), Some("x".repeat(MAX_NAME_CHARS)));
+        for none in [Value::Null, serde_json::json!("  "), serde_json::json!(7)] {
+            assert_eq!(of(none.clone()), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn a_modified_and_labelled_key_prints_both_and_a_plain_one_neither() {
+        let key = serde_json::json!({"tap": {"code": "KC_C", "modifiers": {"leftCtrl": true}},
+            "hold": {"code": "KC_D", "modifiers": null}, "customLabel": "Copy", "glowColor": "#fff"});
+        assert_eq!(
+            serde_json::to_string(&key_in(&key)).expect("serialises"),
+            concat!(
+                r#"{"tap":{"code":"KC_C","modifiers":["leftCtrl"]},"#,
+                r#""hold":{"code":"KC_D"},"customLabel":"Copy"}"#
+            )
+        );
+    }
+
+    #[test]
     fn a_target_is_a_whole_number_from_zero_or_nothing() {
         let at = |layer: Value| step_in(Some(&serde_json::json!({"code": "MO", "layer": layer})));
-        assert_eq!(at(serde_json::json!(3)), Some(Step { code: "MO".into(), layer: Some(3) }));
-        assert_eq!(at(serde_json::json!(-1)), Some(Step { code: "MO".into(), layer: None }));
-        assert_eq!(at(serde_json::json!("1")), Some(Step { code: "MO".into(), layer: None }));
-        assert_eq!(at(serde_json::json!(1.5)), Some(Step { code: "MO".into(), layer: None }));
-        assert_eq!(at(Value::Null), Some(Step { code: "MO".into(), layer: None }));
+        assert_eq!(
+            at(serde_json::json!(3)),
+            Some(Step { code: "MO".into(), layer: Some(3), ..Step::default() })
+        );
+        assert_eq!(
+            at(serde_json::json!(-1)),
+            Some(Step { code: "MO".into(), layer: None, ..Step::default() })
+        );
+        assert_eq!(
+            at(serde_json::json!("1")),
+            Some(Step { code: "MO".into(), layer: None, ..Step::default() })
+        );
+        assert_eq!(
+            at(serde_json::json!(1.5)),
+            Some(Step { code: "MO".into(), layer: None, ..Step::default() })
+        );
+        assert_eq!(
+            at(Value::Null),
+            Some(Step { code: "MO".into(), layer: None, ..Step::default() })
+        );
     }
 
     #[test]

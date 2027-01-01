@@ -327,6 +327,17 @@ A board running a revision Keymapp does not hold, with Oryx not asked,
 answers with Keymapp's newest and `matched` false, so JayOS can say the
 names may not be the board's.
 
+**Each key's modifiers and its owner's label**, since 1.3.0. A step carries
+`modifiers`, the names of the modifiers held with it, and a key carries
+`customLabel`, each cut to 24 characters as a layer's title is, eight
+modifiers at most, and each left out where the layout has none:
+`{"tap":{"code":"KC_C","modifiers":["leftCtrl"]},"customLabel":"Copy"}`.
+Until then a key made as C with Ctrl printed as a bare C, and JayOS drew it
+and found it as one. What a filled `modifiers` looks like is read and not
+seen: every key of ZSA's default layout has null there, so an object of
+booleans by name and a list of names are both taken, and anything else is
+none. Macros, icons, emoji and glow colours are left out as they were.
+
 ## Reset mode
 
 To be flashed a ZSA keyboard restarts into its bootloader -- ZSA's own, by
@@ -431,7 +442,42 @@ program it runs are `contract/runtime.txt`; JayOS's lock screen, panel,
 overlay and doctor read them, and its `moonlander.sh` writes the note the
 daemon reads.
 
+The `layer` file is `{"arrivals":1,"layer":2,"plugged":true,"why":""}`.
+`arrivals`, since 1.3.0, is how many boards have come onto the bus since the
+daemon started, by the port and the number the kernel gives each device as
+it is plugged in. JayOS reads the file every two seconds and sends the board
+its colour again when it comes back; a cable pulled and put back between two
+readings left the file as it was. A reader that does not know the key reads
+the file as before.
+
 ## What has run, and what has only been read
+
+RUN for 1.3.0, on 2027-01-01, in a container that is not Arch, under Rust
+1.100.1 and python3 3.13, with no Moonlander, no hidraw node and no Keymapp,
+all of it through `tools/check.sh`, which exits 0 with one case not
+exercised, the same as 1.2.0's:
+
+- `cargo test`: 276 tests, 108 in the library, 95 in
+  `jayos-keymapp-layers` and 73 in the daemon. New: a step's modifiers from
+  an object of booleans, a list of names and neither, bounded and tidied, a
+  key's label, a key with both printed beside one with neither, and a board
+  counted as it comes and as it comes back, at the same port and at the same
+  number, from a sysfs laid out in a scratch directory.
+- `tests/shell/test-layers.sh`, 30 assertions, one of them new: a key with a
+  modifier and one with a label, from a database through to the document.
+  `tests/shell/test-direct.sh`, 89, and `tests/shell/test-osd.sh`, 59, now
+  hold the count after a board is unplugged and plugged back in.
+- Mutated: the modifiers and the label ignored, a false or a null modifier
+  taken, their bound and their tidying removed, a blank label kept, an empty
+  list printed, the label under another name, the kernel's number not read,
+  a board that went remembered, the count not raised past one, not written,
+  and the bus looked at once alone: 14, and each failed a check.
+
+READ for 1.3.0, not run: how Oryx fills `modifiers` and `customLabel`. The
+public layouts read had both keys and no value in either, so the two shapes
+taken are the two such a field has in the rest of Oryx's answer. And a real
+board pulled and put back, whose device number the kernel moves on by its own
+`drivers/usb/core/hub.c`.
 
 RUN for 1.2.0, on 2026-12-25, in a container that is not Arch, under Rust
 1.100.1 and python3 3.13, with no Moonlander, no hidraw node, no Keymapp, no
