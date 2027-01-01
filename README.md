@@ -77,9 +77,10 @@ daemon's popups go through JayOS's `osd.sh`; without one, or with
 Runs a syntax check over every script, the contract against the code,
 `cargo build`, `cargo test --locked`, `cargo clippy -- -D warnings` (whose
 `incompatible_msrv` holds the code to `Cargo.toml`'s `rust-version`) and
-`cargo fmt --check`, and every suite in `tests/shell/`. Exit 0 is clean, 1 is
-a failure, 2 is "could not run" (no cargo, no jq) -- which is not the same
-answer as clean and is not reported as one. An absolute `CARGO_TARGET_DIR`
+`cargo fmt --check`, ShellCheck at severity warning over every script, and
+every suite in `tests/shell/`. Exit 0 is clean, 1 is a failure, 2 is "could
+not run" (no cargo, no jq, no ShellCheck, or one older than 0.10) -- which is
+not the same answer as clean and is not reported as one. An absolute `CARGO_TARGET_DIR`
 is kept, so a build can live outside the tree; without one it is `target/`.
 
 ## Linking

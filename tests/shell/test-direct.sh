@@ -250,11 +250,12 @@ python3 -I "$WORK/board.py" "$ROOT" hidraw3 "$CTL" "$SENT" "$ACKS" >/dev/null 2>
 KIDS+=("$!")
 wait_for 5 test -L "$ROOT/dev/hidraw3" || { echo "the fake board did not start: $(cat "$WORK/board.err")"; exit 2; }
 # board <words>: tell the fake board something, and wait for it to have done it.
+acked_past() { (( $(grep -c . "$ACKS") > $1 )); }
 board() {
     local n
     n=$(grep -c . "$ACKS")
     printf '%s\n' "$*" > "$CTL"
-    wait_for 3 eval '(( $(grep -c . "$ACKS") > n ))'
+    wait_for 3 acked_past "$n"
 }
 # What the board was sent since the last call, one report a line, the code
 # and the first parameters in hex.
@@ -668,7 +669,7 @@ has "and the layer the board moved to" "$OUT" '^  Media layer$'
 check "and no line that is not one of those: the keystrokes between them said nothing" "" \
     "$(grep -vE '^(watching .* for hotplug|transport: direct|  pairing with the board|  paired with Moonlander Mark I .*|  Media layer)$' <<< "$OUT")"
 check "and it served no socket of its own: the daemon's is not there" "" \
-    "$(ls "$WORK/run/jayos-moonlander" 2>/dev/null | grep -v '^board.sock$')"
+    "$(find "$WORK/run/jayos-moonlander" -mindepth 1 ! -name board.sock 2>/dev/null)"
 
 # ── no access ────────────────────────────────────────────────────────────────
 step "a node nobody opened to you"

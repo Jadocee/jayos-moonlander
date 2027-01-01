@@ -417,7 +417,7 @@ check "and writes none of its three files" "" "$(ls "$RUN" 2>/dev/null)"
 
 # With no /dev/bus/usb to watch it reads the bus every two seconds: the
 # same popup, later.
-rm -rf "$ROOT/dev"
+rm -rf "${ROOT:?}/dev"
 : > "$POPUPS"; rm -f "$RUN/status" "$RUN/pid"
 check "started where inotify has nothing to watch" "started" "$(real start)"
 wait_for 3 status_has "plugged in" || true
