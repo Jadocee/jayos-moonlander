@@ -241,7 +241,7 @@ fi
 sleep 1
 check "and announces neither: both were there before it started" "" "$(cat "$POPUPS")"
 check "Keymapp was asked GetStatus, as gRPC" "GetStatus grpc" "$(sort -u "$REQUESTS")"
-layer_says "the layer file: the layer Keymapp reads now" '{"layer":0,"plugged":true,"why":""}'
+layer_says "the layer file: the layer Keymapp reads now" '{"arrivals":1,"layer":0,"plugged":true,"why":""}'
 
 set_layer 1
 if wait_for 3 popup_is "moonlander-layer|Symbols layer|||1200"; then
@@ -249,7 +249,7 @@ if wait_for 3 popup_is "moonlander-layer|Symbols layer|||1200"; then
 else
     bad "a layer that stays: announced by its name, for 1200 ms"; sed 's/^/         | /' "$POPUPS"
 fi
-layer_says "and the layer file follows it" '{"layer":1,"plugged":true,"why":""}'
+layer_says "and the layer file follows it" '{"arrivals":1,"layer":1,"plugged":true,"why":""}'
 # Each popup leads a process group of its own, so a signal aimed at the
 # daemon's group leaves a popup on screen: every line the stand-in wrote has
 # its pid as its group, and none is the daemon's group.
@@ -277,7 +277,7 @@ check "a layer gone again within 150 ms: never announced" "" "$(cat "$POPUPS")"
 mkdir -p "$WORK/run/quickshell/moonlander"
 printf '2 %s\n' "$(date +%s)" > "$WORK/run/quickshell/moonlander/announced"
 set_layer 2
-layer_says "a layer moonlander.sh has just said: the layer file follows it" '{"layer":2,"plugged":true,"why":""}'
+layer_says "a layer moonlander.sh has just said: the layer file follows it" '{"arrivals":1,"layer":2,"plugged":true,"why":""}'
 sleep 1.5
 check "and it is not said again" "" "$(cat "$POPUPS")"
 set_layer 1
@@ -297,7 +297,7 @@ fi
 wait_for 2 status_is "running: no ZSA keyboard plugged in" && pass "and the status says none is plugged in" \
     || bad "and the status says none is plugged in (status: $(cat "$RUN/status" 2>/dev/null))"
 layer_says "and the layer file says none is, so the panel stays down" \
-    '{"layer":null,"plugged":false,"why":"no ZSA keyboard plugged in"}'
+    '{"arrivals":1,"layer":null,"plugged":false,"why":"no ZSA keyboard plugged in"}'
 : > "$POPUPS"; : > "$REQUESTS"
 sleep 1
 check "with nothing plugged in, Keymapp is not asked" "" "$(cat "$REQUESTS")"
@@ -353,7 +353,7 @@ check "the first layer after a gap is adopted, not announced" "" "$(cat "$POPUPS
 set_layer none
 wait_for 3 status_has "Keymapp is connected to no keyboard" && pass "Keymapp with no keyboard: said as that" \
     || bad "Keymapp with no keyboard: said as that (status: $(cat "$RUN/status" 2>/dev/null))"
-layer_says "and in the layer file" '{"layer":null,"plugged":true,"why":"Keymapp is connected to no keyboard"}'
+layer_says "and in the layer file" '{"arrivals":2,"layer":null,"plugged":true,"why":"Keymapp is connected to no keyboard"}'
 
 # Reset mode: the board restarted into its bootloader to be flashed, and
 # back. Not a keyboard going and another coming (src/oryx.rs has the ids).
@@ -367,7 +367,7 @@ fi
 wait_for 2 status_is "running: the Moonlander is in reset mode, ready to flash" \
     && pass "and the status says so" || bad "and the status says so (status: $(cat "$RUN/status" 2>/dev/null))"
 layer_says "and the layer file: not plugged in, and why" \
-    '{"layer":null,"plugged":false,"why":"the Moonlander is in reset mode, ready to flash"}'
+    '{"arrivals":2,"layer":null,"plugged":false,"why":"the Moonlander is in reset mode, ready to flash"}'
 sleep 2
 check "and its leaving was never said as a disconnect" "moonlander-flash|Moonlander ready to flash|||2000" "$(cat "$POPUPS")"
 : > "$POPUPS"
